@@ -103,7 +103,7 @@ pub fn analyze_with_source_modules(
                     ImportPath::Module(parts)
                         if parts == &["wagner".to_owned(), "console".to_owned()] =>
                     {
-                        HashSet::from(["broadcast".to_owned()])
+                        HashSet::from(["broadcast".to_owned(), "receive".to_owned()])
                     }
                     _ => HashSet::new(),
                 };

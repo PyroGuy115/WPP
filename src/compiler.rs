@@ -16,6 +16,15 @@ use crate::semantic::{
 pub struct ValidatedProgram {
     program: Program,
     semantic: SemanticModel,
+    filename: String,
+    imported_units: Vec<ValidatedUnit>,
+}
+
+/// An imported source module retained for code generation.
+#[derive(Debug, Clone)]
+pub struct ValidatedUnit {
+    filename: String,
+    program: Program,
 }
 
 impl ValidatedProgram {
@@ -27,6 +36,24 @@ impl ValidatedProgram {
     /// The symbol/type information produced while validating the AST.
     pub fn semantic(&self) -> &SemanticModel {
         &self.semantic
+    }
+
+    pub fn filename(&self) -> &str {
+        &self.filename
+    }
+
+    pub fn imported_units(&self) -> &[ValidatedUnit] {
+        &self.imported_units
+    }
+}
+
+impl ValidatedUnit {
+    pub fn filename(&self) -> &str {
+        &self.filename
+    }
+
+    pub fn program(&self) -> &Program {
+        &self.program
     }
 }
 
@@ -74,7 +101,20 @@ pub fn validate_source(
     let program = parse_named(filename, source).map_err(ValidationError::Frontend)?;
     let semantic = analyze_with_modules(filename, Some(source), &program, modules)
         .map_err(ValidationError::Semantic)?;
-    Ok(ValidatedProgram { program, semantic })
+    let mut imported_units = modules
+        .iter()
+        .map(|(path, program)| ValidatedUnit {
+            filename: display_import_path(path),
+            program: program.clone(),
+        })
+        .collect::<Vec<_>>();
+    imported_units.sort_by(|left, right| left.filename.cmp(&right.filename));
+    Ok(ValidatedProgram {
+        program,
+        semantic,
+        filename: filename.to_owned(),
+        imported_units,
+    })
 }
 
 /// Read a source file, load its quoted imports, and validate it before later compiler stages.
@@ -88,16 +128,29 @@ pub fn validate_file(path: impl AsRef<Path>) -> Result<ValidatedProgram, Validat
     let program = parse_named(&filename, &source).map_err(ValidationError::Frontend)?;
     let mut modules = HashMap::new();
     let mut visited = HashSet::new();
-    load_quoted_imports(path, &program, &mut modules, &mut visited)?;
+    let mut imported_units = Vec::new();
+    load_quoted_imports(
+        path,
+        &program,
+        &mut modules,
+        &mut imported_units,
+        &mut visited,
+    )?;
     let semantic = analyze_with_source_modules(&filename, Some(&source), &program, &modules)
         .map_err(ValidationError::Semantic)?;
-    Ok(ValidatedProgram { program, semantic })
+    Ok(ValidatedProgram {
+        program,
+        semantic,
+        filename,
+        imported_units,
+    })
 }
 
 fn load_quoted_imports(
     importer_path: &Path,
     program: &Program,
     modules: &mut HashMap<ImportPath, SourceModule>,
+    ordered_units: &mut Vec<ValidatedUnit>,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), ValidationError> {
     for import in &program.imports {
@@ -118,6 +171,10 @@ fn load_quoted_imports(
             message: error.to_string(),
         })?;
         let imported = parse_named(&filename, &source).map_err(ValidationError::Frontend)?;
+        ordered_units.push(ValidatedUnit {
+            filename: filename.clone(),
+            program: imported.clone(),
+        });
         modules.insert(
             import.path.clone(),
             SourceModule {
@@ -126,9 +183,16 @@ fn load_quoted_imports(
                 program: imported.clone(),
             },
         );
-        load_quoted_imports(&normalized, &imported, modules, visited)?;
+        load_quoted_imports(&normalized, &imported, modules, ordered_units, visited)?;
     }
     Ok(())
+}
+
+fn display_import_path(path: &ImportPath) -> String {
+    match path {
+        ImportPath::Module(parts) => format!("<{}>", parts.join("/")),
+        ImportPath::File(path) => path.clone(),
+    }
 }
 
 fn normalize_path(path: &Path) -> PathBuf {

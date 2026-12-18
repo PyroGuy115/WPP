@@ -18,6 +18,10 @@ use super::Type;
 pub struct SemanticModel {
     pub symbols: SymbolTable,
     pub expression_types: HashMap<Span, Type>,
+    /// Expression types keyed by source filename so imported units cannot collide on spans.
+    pub expression_types_by_source: HashMap<String, HashMap<Span, Type>>,
+    /// Overload resolutions keyed by source filename and call-expression span.
+    pub resolved_calls_by_source: HashMap<String, HashMap<Span, FunctionSymbol>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +81,8 @@ struct Analyzer {
     functions_to_check: Vec<FunctionWork>,
     initializers_to_check: Vec<InitializerWork>,
     expression_types: HashMap<Span, Type>,
+    expression_types_by_source: HashMap<String, HashMap<Span, Type>>,
+    resolved_calls_by_source: HashMap<String, HashMap<Span, FunctionSymbol>>,
 }
 
 impl Analyzer {
@@ -113,6 +119,7 @@ impl Analyzer {
                 }],
             );
             declaration_kinds.insert("broadcast".into(), DeclKind::Function);
+            declaration_kinds.insert("receive".into(), DeclKind::Function);
         }
         Self {
             filename: filename.into(),
@@ -129,6 +136,8 @@ impl Analyzer {
             functions_to_check: Vec::new(),
             initializers_to_check: Vec::new(),
             expression_types: HashMap::new(),
+            expression_types_by_source: HashMap::new(),
+            resolved_calls_by_source: HashMap::new(),
         }
     }
 
@@ -152,6 +161,8 @@ impl Analyzer {
             Ok(SemanticModel {
                 symbols: self.symbols,
                 expression_types: self.expression_types,
+                expression_types_by_source: self.expression_types_by_source,
+                resolved_calls_by_source: self.resolved_calls_by_source,
             })
         } else {
             Err(self.errors)
@@ -1180,6 +1191,10 @@ impl Analyzer {
         if let Some(info) = &info {
             self.expression_types
                 .insert(expression.span, info.ty.clone());
+            self.expression_types_by_source
+                .entry(self.filename.clone())
+                .or_default()
+                .insert(expression.span, info.ty.clone());
         }
         info
     }
@@ -1720,6 +1735,63 @@ impl Analyzer {
         arguments: &[Expression],
         span: Span,
     ) -> Option<ExprInfo> {
+        if let ExpressionKind::Identifier(name) = &callee.kind {
+            let console_imported = self
+                .symbols
+                .imported_modules
+                .contains_key(&ImportPath::Module(vec!["wagner".into(), "console".into()]));
+            if name == "receive" && console_imported {
+                if self.lookup_variable(name).is_some() {
+                    self.error(callee.span, "variable `receive` is not callable");
+                    return None;
+                }
+                if arguments.len() != 1 {
+                    self.error(
+                        span,
+                        format!("`receive` expects one mutable argument, found {}", arguments.len()),
+                    );
+                    return None;
+                }
+                let target = &arguments[0];
+                let target_info = self.check_expression(target, true)?;
+                if !target_info.lvalue || !target_info.mutable {
+                    self.error(target.span, "`receive` requires a mutable lvalue");
+                    return None;
+                }
+                if !matches!(
+                    target_info.ty,
+                    Type::String
+                        | Type::Bool
+                        | Type::Char
+                        | Type::Byte
+                        | Type::Int
+                        | Type::I8
+                        | Type::I16
+                        | Type::I32
+                        | Type::I64
+                        | Type::U8
+                        | Type::U16
+                        | Type::U32
+                        | Type::U64
+                        | Type::Usize
+                        | Type::Float
+                        | Type::Double
+                ) {
+                    self.error(
+                        target.span,
+                        format!("`receive` cannot read a value of type `{}`", target_info.ty),
+                    );
+                    return None;
+                }
+                self.mark_initialized(target);
+                return Some(ExprInfo {
+                    ty: Type::Void,
+                    lvalue: false,
+                    mutable: false,
+                });
+            }
+        }
+
         let mut argument_types = Vec::with_capacity(arguments.len());
         let mut valid = true;
         for argument in arguments {
@@ -1784,6 +1856,7 @@ impl Analyzer {
                             span,
                             false,
                         ) {
+                            self.record_resolved_call(span, &function);
                             return Some(ExprInfo {
                                 ty: function.return_type,
                                 lvalue: false,
@@ -1804,6 +1877,7 @@ impl Analyzer {
                         span,
                         false,
                     )?;
+                    self.record_resolved_call(span, &function);
                     return Some(ExprInfo {
                         ty: function.return_type,
                         lvalue: false,
@@ -1887,6 +1961,7 @@ impl Analyzer {
                     span,
                     !inside,
                 )?;
+                self.record_resolved_call(span, &function);
                 Some(ExprInfo {
                     ty: function.return_type,
                     lvalue: false,
@@ -1899,6 +1974,13 @@ impl Analyzer {
                 None
             }
         }
+    }
+
+    fn record_resolved_call(&mut self, span: Span, function: &FunctionSymbol) {
+        self.resolved_calls_by_source
+            .entry(self.filename.clone())
+            .or_default()
+            .insert(span, function.clone());
     }
 
     fn select_overload(
