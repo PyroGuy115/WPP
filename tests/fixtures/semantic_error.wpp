@@ -1,0 +1,4 @@
+int main() {
+    int age = "hello";
+    return 0;
+}

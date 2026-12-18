@@ -1,34 +1,51 @@
 # Wagner++
 
-Wagner++ (`.wpp`) is a statically typed, C++-style language designed to compile to native Linux x86-64 ELF executables through LLVM. The compiler is implemented in Rust and is being built in phases.
+Wagner++ (`.wpp`) is a statically typed, C++-style language with Wagner-specific control-flow words. The compiler is written in Rust. Its planned native target is Linux x86-64 ELF through LLVM.
 
 ## Current status
 
-Phases 1 through 4 provide the Cargo foundation, CLI, lexer, parser, structured AST, tests, and the official syntax and language rules. The CLI's `--version`, `--help`, `lex`, and syntax-only `check` commands work. Semantic analysis, type checking, native compilation, and the `build` and `run` commands are still under development; a successful `check` only confirms that source syntax parses.
+The Cargo project, CLI, lexer, parser, structured AST, semantic analyzer, and type checker are implemented and covered by tests. `wpp check` validates names, scopes, types, function calls, returns, structures, interfaces, pointers, arrays, and control flow. `wpp build` and `wpp run` still report that native compilation is under development; LLVM IR generation and linking are not implemented yet.
+
+The current syntax uses ordinary C++-style function declarations with `return`, `constant`, and `broadcast(...)` for console output. The superseded `command`, `withdraw`, `signal <<`, and `listen >>` syntax is not accepted as language syntax.
+
+## Example
+
+```wpp
+muster <wagner/console>;
+
+void greet() {
+    broadcast("Hello from Wagner++!");
+}
+
+int main() {
+    greet();
+    return 0;
+}
+```
 
 ## Build and test
 
-Install Rust and Cargo, then run:
+With Rust and Cargo installed:
 
 ```sh
 cargo build
-cargo test
+cargo test --all-targets
 ```
 
-LLVM and Clang are detected development dependencies for the planned native backend. The parser and syntax checker do not use LLVM yet.
+LLVM and Clang are documented development tools for the planned native backend. The current frontend and semantic checker do not invoke them.
 
 ## CLI
 
 ```sh
 wpp --version
 wpp --help
-wpp build examples/hello.wpp
-wpp check examples/hello.wpp
-wpp run examples/hello.wpp
 wpp lex examples/hello.wpp
+wpp check examples/hello.wpp
+wpp build examples/hello.wpp
+wpp run examples/hello.wpp
 ```
 
-With Cargo, run the same commands using `cargo run -- <arguments>`.
+The `build` and `run` commands are placeholders until the LLVM and linker phases are implemented.
 
 ## Documentation
 

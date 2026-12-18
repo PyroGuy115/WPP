@@ -588,34 +588,32 @@ mod tests {
 
     #[test]
     fn recognizes_wagner_keywords_and_cpp_operators() {
-        let tokens = kinds("command main() { withdraw 0; }");
-        assert_eq!(tokens[0], TokenKind::Keyword(Keyword::Command));
+        let tokens = kinds("int main() { return 0; }");
+        assert_eq!(tokens[0], TokenKind::Keyword(Keyword::Int));
         assert_eq!(tokens[1], TokenKind::Identifier("main".into()));
         assert_eq!(tokens[2], TokenKind::Operator(Operator::LeftParen));
-        assert_eq!(tokens[5], TokenKind::Keyword(Keyword::Withdraw));
+        assert_eq!(tokens[5], TokenKind::Keyword(Keyword::Return));
         assert_eq!(tokens.last(), Some(&TokenKind::EndOfFile));
     }
 
     #[test]
     fn recognizes_every_wagner_keyword() {
         let spellings = [
-            "command",
             "formation",
             "front",
             "otherwise",
             "hold",
             "march",
-            "withdraw",
             "rally",
             "advance",
             "muster",
-            "mutiny",
-            "parley",
-            "resolve",
-            "signal",
-            "listen",
-            "accord",
-            "ceasefire",
+            "return",
+            "constant",
+            "expose",
+            "conceal",
+            "namespace",
+            "enum",
+            "interface",
         ];
         let tokens = kinds(&spellings.join(" "));
         for (token, spelling) in tokens.iter().zip(spellings) {
@@ -627,29 +625,10 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_initial_type_and_inference_keywords() {
+    fn recognizes_initial_and_fixed_width_type_keywords() {
         let spellings = [
-            "nullptr",
-            "void",
-            "bool",
-            "char",
-            "int",
-            "long",
-            "short",
-            "float",
-            "double",
-            "string",
-            "auto",
-            "signed",
-            "unsigned",
-            "const",
-            "static",
-            "public",
-            "protected",
-            "private",
-            "this",
-            "new",
-            "delete",
+            "void", "bool", "char", "byte", "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32",
+            "u64", "usize", "float", "double", "string", "this",
         ];
         let tokens = kinds(&spellings.join(" "));
         for (token, spelling) in tokens.iter().zip(spellings) {
@@ -657,6 +636,16 @@ mod tests {
                 panic!("expected `{spelling}` to be a keyword, got {token:?}");
             };
             assert_eq!(keyword.spelling(), spelling);
+        }
+    }
+
+    #[test]
+    fn old_function_return_and_stream_words_are_not_new_syntax_keywords() {
+        let tokens = kinds("command withdraw signal listen accord const public");
+        for (token, word) in tokens.iter().zip([
+            "command", "withdraw", "signal", "listen", "accord", "const", "public",
+        ]) {
+            assert_eq!(token, &TokenKind::Identifier(word.to_owned()));
         }
     }
 

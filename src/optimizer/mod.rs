@@ -1,1 +1,1 @@
-//! LLVM optimization passes are planned for Phase 5.
+//! LLVM optimization passes are planned for Phase 7.

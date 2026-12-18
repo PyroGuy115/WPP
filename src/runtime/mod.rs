@@ -1,1 +1,1 @@
-//! Runtime support and standard library integration are planned for Phase 6.
+//! Runtime support and standard library integration are planned for Phase 8.

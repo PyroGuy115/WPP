@@ -4,9 +4,9 @@ The lexer accepts UTF-8 source and emits a final EOF token. `lex_named(filename,
 
 ## Token categories
 
-The lexer recognizes identifiers, Wagner++ keywords, reserved C++-style type/access words, integer and floating-point literals, boolean literals, decoded strings, character literals, operators, braces, parentheses, brackets, semicolons, commas, colons, scope operators, member and pointer operators, and `<`/`>` delimiters. `<` and `>` are emitted as ordinary operator tokens; the parser interprets them as comparisons or template delimiters from context.
+The lexer recognizes identifiers, current Wagner++ keywords, built-in type words, integer and floating-point literals, boolean literals, decoded strings, character literals, operators, braces, parentheses, brackets, semicolons, commas, colons, scope operators, member and pointer operators, and `<`/`>` delimiters. `<` and `>` are emitted as ordinary operator tokens; the parser interprets them as comparisons or module-path delimiters from context.
 
-`true` and `false` produce `BooleanLiteral` tokens. Type names such as `int`, `string`, and `auto` produce keyword tokens. `class`, `struct`, and the standard C++ control-flow spellings remain identifiers, as documented in [KEYWORDS.md](KEYWORDS.md).
+`true` and `false` produce `BooleanLiteral` tokens. Supported type names such as `int`, `string`, and `i32` produce keyword tokens. `auto`, `class`, `struct`, and standard C++ control-flow spellings remain identifiers, as documented in [KEYWORDS.md](KEYWORDS.md). The superseded words `command`, `withdraw`, `signal`, and `listen` are identifiers in the current revision.
 
 ## Literals
 

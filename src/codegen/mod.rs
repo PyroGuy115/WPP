@@ -1,1 +1,1 @@
-//! LLVM IR generation is planned for Phase 4.
+//! LLVM IR generation is planned for Phase 6.

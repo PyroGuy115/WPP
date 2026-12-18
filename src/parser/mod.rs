@@ -1,10 +1,10 @@
 use std::fmt;
 
 use crate::ast::{
-    AccessModifier, AccordDecl, AssignmentOperator, BinaryOperator, Block, ClassDecl, Declaration,
-    Expression, ExpressionKind, ForInitializer, FormationMember, FunctionDecl, FunctionSignature,
-    ImportDecl, ImportPath, Literal, Parameter, Program, Statement, StatementKind, TypeKind,
-    TypeRef, UnaryOperator, VariableDecl,
+    AccessModifier, AssignmentOperator, BinaryOperator, Block, Declaration, EnumDecl, EnumVariant,
+    Expression, ExpressionKind, ForInitializer, FormationDecl, FormationMember, FunctionDecl,
+    ImportDecl, ImportPath, InterfaceDecl, Literal, NamespaceDecl, Parameter, Program, Statement,
+    StatementKind, TypeKind, TypeRef, UnaryOperator, VariableDecl,
 };
 use crate::lexer::token::{Keyword, LexedSource, Operator, Position, Span, Token, TokenKind};
 use crate::lexer::{lex_named, LexError};
@@ -34,14 +34,14 @@ impl ParseError {
 }
 
 impl fmt::Display for ParseError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
-            formatter,
+            f,
             "{}:{}:{}: error: {}",
             self.filename, self.span.start.line, self.span.start.column, self.message
         )?;
         if let (Some(line), Some(caret)) = (&self.source_line, &self.caret_prefix) {
-            write!(formatter, "\n  {line}\n  {caret}^")?;
+            write!(f, "\n  {line}\n  {caret}^")?;
         }
         Ok(())
     }
@@ -56,10 +56,10 @@ pub enum FrontendError {
 }
 
 impl fmt::Display for FrontendError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Lex(error) => error.fmt(formatter),
-            Self::Parse(error) => error.fmt(formatter),
+            Self::Lex(error) => error.fmt(f),
+            Self::Parse(error) => error.fmt(f),
         }
     }
 }
@@ -73,18 +73,15 @@ impl std::error::Error for FrontendError {
     }
 }
 
-/// Parse in-memory Wagner++ source, reporting `<memory>` as its filename.
 pub fn parse(source: &str) -> Result<Program, FrontendError> {
     parse_named("<memory>", source)
 }
 
-/// Lex and parse source while retaining the supplied filename in diagnostics.
 pub fn parse_named(filename: &str, source: &str) -> Result<Program, FrontendError> {
     let LexedSource { tokens, .. } = lex_named(filename, source).map_err(FrontendError::Lex)?;
     parse_tokens_inner(filename, Some(source), tokens).map_err(FrontendError::Parse)
 }
 
-/// Parse a pre-tokenized source stream.
 pub fn parse_tokens(filename: &str, tokens: Vec<Token>) -> Result<Program, ParseError> {
     parse_tokens_inner(filename, None, tokens)
 }
@@ -98,23 +95,26 @@ fn parse_tokens_inner(
 }
 
 fn diagnostic_excerpt(source: &str, offset: usize) -> (String, String) {
-    let offset = offset.min(source.len());
+    let mut offset = offset.min(source.len());
+    while !source.is_char_boundary(offset) {
+        offset -= 1;
+    }
     let prefix = &source[..offset];
     let line_start = prefix
         .char_indices()
-        .filter(|(_, character)| matches!(*character, '\n' | '\r'))
-        .map(|(index, character)| index + character.len_utf8())
+        .filter(|(_, ch)| matches!(*ch, '\n' | '\r'))
+        .map(|(i, ch)| i + ch.len_utf8())
         .last()
         .unwrap_or(0);
     let suffix = &source[offset..];
     let line_end = suffix
         .char_indices()
-        .find(|(_, character)| matches!(*character, '\n' | '\r'))
-        .map_or(source.len(), |(index, _)| offset + index);
+        .find(|(_, ch)| matches!(*ch, '\n' | '\r'))
+        .map_or(source.len(), |(i, _)| offset + i);
     let line = source[line_start..line_end].to_owned();
     let caret = source[line_start..offset]
         .chars()
-        .map(|character| if character == '\t' { '\t' } else { ' ' })
+        .map(|ch| if ch == '\t' { '\t' } else { ' ' })
         .collect();
     (line, caret)
 }
@@ -144,7 +144,6 @@ impl Parser {
         while self.check_keyword(Keyword::Muster) {
             imports.push(self.parse_import()?);
         }
-
         let mut declarations = Vec::new();
         while !self.at_end() {
             if self.check_keyword(Keyword::Muster) {
@@ -152,28 +151,28 @@ impl Parser {
             }
             declarations.push(self.parse_declaration()?);
         }
-
-        let end = self.current_span().end;
         Ok(Program {
             imports,
             declarations,
-            span: Span { start, end },
+            span: Span {
+                start,
+                end: self.current_span().end,
+            },
         })
     }
 
     fn parse_import(&mut self) -> Result<ImportDecl, ParseError> {
         let start = self.expect_keyword(Keyword::Muster)?.start;
-        let path = if let Some(Token {
-            kind: TokenKind::StringLiteral(_),
-            ..
-        }) = self.peek()
-        {
-            match self.advance().expect("peeked token exists").kind {
+        let path = if matches!(
+            self.peek().map(|t| &t.kind),
+            Some(TokenKind::StringLiteral(_))
+        ) {
+            match self.advance().expect("peeked string exists").kind {
                 TokenKind::StringLiteral(path) => ImportPath::File(path),
                 _ => unreachable!(),
             }
         } else {
-            self.expect_operator(Operator::Less, "before a module path")?;
+            self.expect_operator(Operator::Less, "before module path")?;
             let mut segments = vec![self.expect_identifier("in module path")?];
             while self.take_operator(Operator::Slash).is_some() {
                 segments.push(self.expect_identifier("after `/` in module path")?);
@@ -191,65 +190,88 @@ impl Parser {
     }
 
     fn parse_declaration(&mut self) -> Result<Declaration, ParseError> {
-        if self.check_keyword(Keyword::Command) {
-            return self.parse_function(false).map(Declaration::Function);
-        }
         if self.check_keyword(Keyword::Formation) {
             return self.parse_formation().map(Declaration::Formation);
         }
-        if self.check_keyword(Keyword::Accord) {
-            return self.parse_accord().map(Declaration::Accord);
+        if self.check_keyword(Keyword::Interface) {
+            return self.parse_interface().map(Declaration::Interface);
         }
-        if self.is_variable_declaration_start() {
-            return self
-                .parse_variable_declaration(true, false)
-                .map(Declaration::Variable);
+        if self.check_keyword(Keyword::Enum) {
+            return self.parse_enum().map(Declaration::Enum);
         }
-        Err(self.error_here("expected a function, formation, accord, or variable declaration"))
+        if self.check_keyword(Keyword::Namespace) {
+            return self.parse_namespace().map(Declaration::Namespace);
+        }
+        self.parse_typed_declaration(true, true, true)
     }
 
-    fn parse_function(&mut self, is_method: bool) -> Result<FunctionDecl, ParseError> {
-        let start = self.expect_keyword(Keyword::Command)?.start;
-        let return_type = self.parse_type(true, false)?;
-        let name = self.expect_identifier("as function name")?;
-        let parameters = self.parse_parameters()?;
-
-        let body = if self.check_operator(Operator::LeftBrace) {
-            Some(self.parse_block()?)
-        } else if is_method {
-            return Err(
-                self.error_here("expected a method body; methods are defined in formations")
-            );
+    fn parse_typed_declaration(
+        &mut self,
+        allow_variable: bool,
+        allow_prototype: bool,
+        require_semicolon: bool,
+    ) -> Result<Declaration, ParseError> {
+        let start = self.current_span().start;
+        let is_constant = self.take_keyword(Keyword::Constant).is_some();
+        let ty = self.parse_type(true)?;
+        let name = self.expect_identifier("as declaration name")?;
+        if self.check_operator(Operator::LeftParen) {
+            if is_constant {
+                return Err(self.error_here("`constant` can only qualify a variable"));
+            }
+            let parameters = self.parse_parameters()?;
+            let body = if self.check_operator(Operator::LeftBrace) {
+                Some(self.parse_block()?)
+            } else if allow_prototype {
+                self.expect_operator(Operator::Semicolon, "after function prototype")?;
+                None
+            } else {
+                return Err(self.error_here("expected a function body"));
+            };
+            let end = body
+                .as_ref()
+                .map_or_else(|| self.previous_span().end, |b| b.span.end);
+            return Ok(Declaration::Function(FunctionDecl {
+                name,
+                return_type: ty,
+                parameters,
+                body,
+                span: Span { start, end },
+            }));
+        }
+        if !allow_variable {
+            return Err(self.error_here("expected an interface method declaration"));
+        }
+        if ty.kind == TypeKind::Void && ty.pointer_depth == 0 {
+            return Err(self.error_at(ty.span, "variables cannot have type `void`"));
+        }
+        let dimensions = self.parse_array_dimensions(false)?;
+        let mut ty = ty;
+        ty.array_dimensions = dimensions;
+        if ty.array_dimensions.len() > 0 {
+            ty.span.end = self.previous_span().end;
+        }
+        let initializer = if self.take_operator(Operator::Equal).is_some() {
+            Some(self.parse_expression(2)?)
         } else {
-            self.expect_operator(Operator::Semicolon, "after function prototype")?;
             None
         };
-        let end = body
-            .as_ref()
-            .map_or_else(|| self.previous_span().end, |block| block.span.end);
-        Ok(FunctionDecl {
+        if is_constant && initializer.is_none() {
+            return Err(self.error_here(format!("constant `{name}` requires an initializer")));
+        }
+        let end = if require_semicolon {
+            self.expect_operator(Operator::Semicolon, "after variable declaration")?
+                .end
+        } else {
+            self.previous_span().end
+        };
+        Ok(Declaration::Variable(VariableDecl {
             name,
-            return_type,
-            parameters,
-            body,
+            ty,
+            is_constant,
+            initializer,
             span: Span { start, end },
-        })
-    }
-
-    fn parse_function_signature(&mut self) -> Result<FunctionSignature, ParseError> {
-        let start = self.expect_keyword(Keyword::Command)?.start;
-        let return_type = self.parse_type(true, false)?;
-        let name = self.expect_identifier("as method name")?;
-        let parameters = self.parse_parameters()?;
-        let end = self
-            .expect_operator(Operator::Semicolon, "after accord method signature")?
-            .end;
-        Ok(FunctionSignature {
-            name,
-            return_type,
-            parameters,
-            span: Span { start, end },
-        })
+        }))
     }
 
     fn parse_parameters(&mut self) -> Result<Vec<Parameter>, ParseError> {
@@ -258,8 +280,12 @@ impl Parser {
         if !self.check_operator(Operator::RightParen) {
             loop {
                 let start = self.current_span().start;
-                let ty = self.parse_type(false, false)?;
+                let mut ty = self.parse_type(false)?;
+                if ty.kind == TypeKind::Void && ty.pointer_depth == 0 {
+                    return Err(self.error_at(ty.span, "parameters cannot have type `void`"));
+                }
                 let name = self.expect_identifier("as parameter name")?;
+                ty.array_dimensions = self.parse_array_dimensions(true)?;
                 let end = self.previous_span().end;
                 parameters.push(Parameter {
                     name,
@@ -278,141 +304,33 @@ impl Parser {
         Ok(parameters)
     }
 
-    fn parse_formation(&mut self) -> Result<ClassDecl, ParseError> {
-        let start = self.expect_keyword(Keyword::Formation)?.start;
-        let name = self.expect_identifier("as formation name")?;
-        let mut implements = Vec::new();
-        if self.take_operator(Operator::Colon).is_some() {
-            implements.push(self.expect_identifier("after `:`")?);
-            while self.take_operator(Operator::Comma).is_some() {
-                implements.push(self.expect_identifier("after `,` in accord list")?);
-            }
-        }
-        self.expect_operator(Operator::LeftBrace, "before formation members")?;
-
-        let mut members = Vec::new();
-        while !self.check_operator(Operator::RightBrace) {
-            if self.at_end() {
-                return Err(self.error_here("expected `}` to close formation"));
-            }
-            if let Some(access) = self.parse_access_label()? {
-                members.push(access);
-            } else if self.check_keyword(Keyword::Command) {
-                members.push(FormationMember::Method(self.parse_function(true)?));
-            } else if self.is_variable_declaration_start() {
-                members.push(FormationMember::Field(
-                    self.parse_variable_declaration(true, true)?,
-                ));
-            } else {
-                return Err(
-                    self.error_here("expected an access label, field, or method in formation")
-                );
-            }
-        }
-
-        self.expect_operator(Operator::RightBrace, "after formation members")?;
-        let end = self
-            .expect_operator(Operator::Semicolon, "after formation declaration")?
-            .end;
-        Ok(ClassDecl {
-            name,
-            implements,
-            members,
-            span: Span { start, end },
-        })
-    }
-
-    fn parse_access_label(&mut self) -> Result<Option<FormationMember>, ParseError> {
-        let access = match self.peek().map(|token| &token.kind) {
-            Some(TokenKind::Keyword(Keyword::Public))
-                if self.peek_n_is_operator(1, Operator::Colon) =>
-            {
-                Some(AccessModifier::Public)
-            }
-            Some(TokenKind::Keyword(Keyword::Private))
-                if self.peek_n_is_operator(1, Operator::Colon) =>
-            {
-                Some(AccessModifier::Private)
-            }
-            _ => None,
-        };
-        let Some(access) = access else {
-            return Ok(None);
-        };
-        let start = self
-            .advance()
-            .expect("peeked access token exists")
-            .span
-            .start;
-        let end = self
-            .expect_operator(Operator::Colon, "after access label")?
-            .end;
-        Ok(Some(FormationMember::AccessLabel(
-            access,
-            Span { start, end },
-        )))
-    }
-
-    fn parse_accord(&mut self) -> Result<AccordDecl, ParseError> {
-        let start = self.expect_keyword(Keyword::Accord)?.start;
-        let name = self.expect_identifier("as accord name")?;
-        self.expect_operator(Operator::LeftBrace, "before accord signatures")?;
-        let mut signatures = Vec::new();
-        while !self.check_operator(Operator::RightBrace) {
-            if self.at_end() {
-                return Err(self.error_here("expected `}` to close accord"));
-            }
-            if !self.check_keyword(Keyword::Command) {
-                return Err(self.error_here("expected a `command` signature in accord"));
-            }
-            signatures.push(self.parse_function_signature()?);
-        }
-        self.expect_operator(Operator::RightBrace, "after accord signatures")?;
-        let end = self
-            .expect_operator(Operator::Semicolon, "after accord declaration")?
-            .end;
-        Ok(AccordDecl {
-            name,
-            signatures,
-            span: Span { start, end },
-        })
-    }
-
-    fn parse_type(&mut self, allow_void: bool, allow_auto: bool) -> Result<TypeRef, ParseError> {
+    fn parse_type(&mut self, allow_void: bool) -> Result<TypeRef, ParseError> {
         let token = self.peek().ok_or_else(|| self.expected_error("a type"))?;
         let start = token.span.start;
         let kind = match &token.kind {
-            TokenKind::Identifier(_) => {
-                let TokenKind::Identifier(name) = self.advance().expect("peeked token exists").kind
-                else {
-                    unreachable!()
-                };
-                TypeKind::Named(name)
-            }
+            TokenKind::Identifier(_) => TypeKind::Named(self.parse_qualified_identifier()?),
             TokenKind::Keyword(keyword) => {
                 let kind = match keyword {
                     Keyword::Void if allow_void => TypeKind::Void,
                     Keyword::Void => {
-                        return Err(
-                            self.error_here("`void` is only valid as a function return type")
-                        )
+                        return Err(self.error_here("`void` is only valid as a return type"))
                     }
                     Keyword::Bool => TypeKind::Bool,
                     Keyword::Char => TypeKind::Char,
+                    Keyword::Byte => TypeKind::Byte,
                     Keyword::Int => TypeKind::Int,
+                    Keyword::I8 => TypeKind::I8,
+                    Keyword::I16 => TypeKind::I16,
+                    Keyword::I32 => TypeKind::I32,
+                    Keyword::I64 => TypeKind::I64,
+                    Keyword::U8 => TypeKind::U8,
+                    Keyword::U16 => TypeKind::U16,
+                    Keyword::U32 => TypeKind::U32,
+                    Keyword::U64 => TypeKind::U64,
+                    Keyword::Usize => TypeKind::Usize,
                     Keyword::Float => TypeKind::Float,
                     Keyword::Double => TypeKind::Double,
                     Keyword::String => TypeKind::String,
-                    Keyword::Auto if allow_auto => TypeKind::Auto,
-                    Keyword::Auto => {
-                        return Err(self.error_here("`auto` is not valid in this type position"))
-                    }
-                    Keyword::Long | Keyword::Short | Keyword::Signed | Keyword::Unsigned => {
-                        return Err(self.error_here(format!(
-                            "type `{}` is reserved but not supported",
-                            keyword.spelling()
-                        )))
-                    }
                     other => {
                         return Err(self.error_here(format!(
                             "expected a type, found keyword `{}`",
@@ -425,53 +343,197 @@ impl Parser {
             }
             other => return Err(self.error_here(format!("expected a type, found {other}"))),
         };
+        let mut pointer_depth = 0u8;
+        while self.take_operator(Operator::Star).is_some() {
+            pointer_depth = pointer_depth
+                .checked_add(1)
+                .ok_or_else(|| self.error_here("pointer type is too deeply nested"))?;
+        }
         let end = self.previous_span().end;
         Ok(TypeRef {
             kind,
+            pointer_depth,
+            array_dimensions: Vec::new(),
             span: Span { start, end },
         })
     }
 
-    fn parse_variable_declaration(
+    fn parse_array_dimensions(
         &mut self,
-        require_semicolon: bool,
-        is_field: bool,
-    ) -> Result<VariableDecl, ParseError> {
-        let start = self.current_span().start;
-        let is_const = self.take_keyword(Keyword::Const).is_some();
-        let ty = self.parse_type(false, !is_field)?;
-        if is_field && ty.kind == TypeKind::Auto {
-            return Err(self.error_here("`auto` is not valid for formation fields"));
-        }
-        let name = self.expect_identifier("as variable name")?;
-        let initializer = if self.take_operator(Operator::Equal).is_some() {
-            // A C++-style initializer clause is an assignment-expression, so
-            // the declaration's comma cannot accidentally become a second declarator.
-            Some(self.parse_expression(2)?)
-        } else {
-            None
-        };
-        if initializer.is_none() && (is_const || ty.kind == TypeKind::Auto) {
-            return Err(self.error_here(format!(
-                "{} `{name}` requires an initializer",
-                if is_const {
-                    "const variable"
-                } else {
-                    "auto variable"
+        allow_unsized: bool,
+    ) -> Result<Vec<Option<Expression>>, ParseError> {
+        let mut dimensions = Vec::new();
+        while self.take_operator(Operator::LeftBracket).is_some() {
+            if self.check_operator(Operator::RightBracket) {
+                if !allow_unsized {
+                    return Err(self.error_here("array declarations require a size"));
                 }
-            )));
+                dimensions.push(None);
+            } else {
+                dimensions.push(Some(self.parse_expression(0)?));
+            }
+            self.expect_operator(Operator::RightBracket, "after array dimension")?;
         }
-        let end = if require_semicolon {
-            self.expect_operator(Operator::Semicolon, "after variable declaration")?
-                .end
-        } else {
-            self.previous_span().end
-        };
-        Ok(VariableDecl {
+        Ok(dimensions)
+    }
+
+    fn parse_formation(&mut self) -> Result<FormationDecl, ParseError> {
+        let start = self.expect_keyword(Keyword::Formation)?.start;
+        let name = self.expect_identifier("as formation name")?;
+        let mut implements = Vec::new();
+        if self.take_operator(Operator::Colon).is_some() {
+            implements.push(self.parse_qualified_identifier()?);
+            while self.take_operator(Operator::Comma).is_some() {
+                implements.push(self.parse_qualified_identifier()?);
+            }
+        }
+        self.expect_operator(Operator::LeftBrace, "before formation members")?;
+        let mut members = Vec::new();
+        while !self.check_operator(Operator::RightBrace) {
+            if self.at_end() {
+                return Err(self.error_here("expected `}` to close formation"));
+            }
+            if let Some(access) = self.parse_access_label()? {
+                members.push(access);
+            } else if self.check_keyword(Keyword::Formation)
+                || self.check_keyword(Keyword::Namespace)
+            {
+                return Err(
+                    self.error_here("nested formations and namespaces are not allowed here")
+                );
+            } else {
+                let declaration = self.parse_typed_declaration(true, true, true)?;
+                match declaration {
+                    Declaration::Function(method) => members.push(FormationMember::Method(method)),
+                    Declaration::Variable(field) => members.push(FormationMember::Field(field)),
+                    _ => return Err(self.error_here("expected a field or method in formation")),
+                }
+            }
+        }
+        self.expect_operator(Operator::RightBrace, "after formation members")?;
+        let end = self
+            .expect_operator(Operator::Semicolon, "after formation declaration")?
+            .end;
+        Ok(FormationDecl {
             name,
-            ty,
-            is_const,
-            initializer,
+            implements,
+            members,
+            span: Span { start, end },
+        })
+    }
+
+    fn parse_access_label(&mut self) -> Result<Option<FormationMember>, ParseError> {
+        let access = match self.peek().map(|t| &t.kind) {
+            Some(TokenKind::Keyword(Keyword::Expose))
+                if self.peek_n_is_operator(Operator::Colon) =>
+            {
+                Some(AccessModifier::Expose)
+            }
+            Some(TokenKind::Keyword(Keyword::Conceal))
+                if self.peek_n_is_operator(Operator::Colon) =>
+            {
+                Some(AccessModifier::Conceal)
+            }
+            _ => None,
+        };
+        let Some(access) = access else {
+            return Ok(None);
+        };
+        let start = self.advance().expect("access keyword exists").span.start;
+        let end = self
+            .expect_operator(Operator::Colon, "after access label")?
+            .end;
+        Ok(Some(FormationMember::AccessLabel(
+            access,
+            Span { start, end },
+        )))
+    }
+
+    fn parse_interface(&mut self) -> Result<InterfaceDecl, ParseError> {
+        let start = self.expect_keyword(Keyword::Interface)?.start;
+        let name = self.expect_identifier("as interface name")?;
+        self.expect_operator(Operator::LeftBrace, "before interface methods")?;
+        let mut methods = Vec::new();
+        while !self.check_operator(Operator::RightBrace) {
+            if self.at_end() {
+                return Err(self.error_here("expected `}` to close interface"));
+            }
+            let declaration = self.parse_typed_declaration(false, true, true)?;
+            let Declaration::Function(method) = declaration else {
+                return Err(self.error_here("interfaces can only declare methods"));
+            };
+            if method.body.is_some() {
+                return Err(self.error_at(method.span, "interface methods must be prototypes"));
+            }
+            methods.push(method);
+        }
+        self.expect_operator(Operator::RightBrace, "after interface methods")?;
+        let end = self
+            .expect_operator(Operator::Semicolon, "after interface declaration")?
+            .end;
+        Ok(InterfaceDecl {
+            name,
+            methods,
+            span: Span { start, end },
+        })
+    }
+
+    fn parse_enum(&mut self) -> Result<EnumDecl, ParseError> {
+        let start = self.expect_keyword(Keyword::Enum)?.start;
+        let name = self.expect_identifier("as enum name")?;
+        self.expect_operator(Operator::LeftBrace, "before enum variants")?;
+        let mut variants = Vec::new();
+        if !self.check_operator(Operator::RightBrace) {
+            loop {
+                let token = self
+                    .peek()
+                    .ok_or_else(|| self.expected_error("an enum variant"))?;
+                let span_start = token.span.start;
+                let variant = self.expect_identifier("as enum variant")?;
+                let span = Span {
+                    start: span_start,
+                    end: self.previous_span().end,
+                };
+                variants.push(EnumVariant {
+                    name: variant,
+                    span,
+                });
+                if self.take_operator(Operator::Comma).is_none() {
+                    break;
+                }
+                if self.check_operator(Operator::RightBrace) {
+                    break;
+                }
+            }
+        }
+        self.expect_operator(Operator::RightBrace, "after enum variants")?;
+        let end = self
+            .expect_operator(Operator::Semicolon, "after enum declaration")?
+            .end;
+        Ok(EnumDecl {
+            name,
+            variants,
+            span: Span { start, end },
+        })
+    }
+
+    fn parse_namespace(&mut self) -> Result<NamespaceDecl, ParseError> {
+        let start = self.expect_keyword(Keyword::Namespace)?.start;
+        let name = self.expect_identifier("as namespace name")?;
+        self.expect_operator(Operator::LeftBrace, "before namespace declarations")?;
+        let mut declarations = Vec::new();
+        while !self.check_operator(Operator::RightBrace) {
+            if self.at_end() {
+                return Err(self.error_here("expected `}` to close namespace"));
+            }
+            declarations.push(self.parse_declaration()?);
+        }
+        let end = self
+            .expect_operator(Operator::RightBrace, "after namespace declarations")?
+            .end;
+        Ok(NamespaceDecl {
+            name,
+            declarations,
             span: Span { start, end },
         })
     }
@@ -519,39 +581,50 @@ impl Parser {
         if self.check_keyword(Keyword::March) {
             return self.parse_for_statement();
         }
-        if self.check_keyword(Keyword::Withdraw) {
-            return self.parse_return_statement();
-        }
-        if self.check_keyword(Keyword::Rally) {
-            return self.parse_loop_control(true);
-        }
-        if self.check_keyword(Keyword::Advance) {
-            return self.parse_loop_control(false);
-        }
-        if self.check_keyword(Keyword::Mutiny) {
-            return self.parse_throw_statement();
-        }
-        if self.check_keyword(Keyword::Parley) {
-            return self.parse_try_catch_statement();
-        }
-        if self.check_keyword(Keyword::Ceasefire) {
-            let start = self.advance().expect("keyword exists").span.start;
+        if self.check_keyword(Keyword::Return) {
+            let start = self.advance().expect("return keyword exists").span.start;
+            let value = if self.check_operator(Operator::Semicolon) {
+                None
+            } else {
+                Some(self.parse_expression(0)?)
+            };
             let end = self
-                .expect_operator(Operator::Semicolon, "after `ceasefire`")?
+                .expect_operator(Operator::Semicolon, "after `return`")?
                 .end;
             return Ok(Statement {
-                kind: StatementKind::Ceasefire,
+                kind: StatementKind::Return(value),
                 span: Span { start, end },
             });
         }
-        if self.is_variable_declaration_start() {
-            let declaration = self.parse_variable_declaration(true, false)?;
+        if self.check_keyword(Keyword::Rally) || self.check_keyword(Keyword::Advance) {
+            let is_break = self.check_keyword(Keyword::Rally);
+            let start = self
+                .advance()
+                .expect("loop-control keyword exists")
+                .span
+                .start;
+            let end = self
+                .expect_operator(Operator::Semicolon, "after loop-control statement")?
+                .end;
             return Ok(Statement {
-                span: declaration.span,
-                kind: StatementKind::Variable(declaration),
+                kind: if is_break {
+                    StatementKind::Break
+                } else {
+                    StatementKind::Continue
+                },
+                span: Span { start, end },
             });
         }
-
+        if self.is_declaration_start() {
+            let declaration = self.parse_typed_declaration(true, false, true)?;
+            let Declaration::Variable(variable) = declaration else {
+                unreachable!("local declarations cannot define functions")
+            };
+            return Ok(Statement {
+                span: variable.span,
+                kind: StatementKind::Variable(variable),
+            });
+        }
         let start = self.current_span().start;
         let expression = self.parse_expression(0)?;
         let end = self
@@ -605,25 +678,24 @@ impl Parser {
     fn parse_for_statement(&mut self) -> Result<Statement, ParseError> {
         let start = self.expect_keyword(Keyword::March)?.start;
         self.expect_operator(Operator::LeftParen, "after `march`")?;
-
         let initializer = if self.check_operator(Operator::Semicolon) {
             None
-        } else if self.is_variable_declaration_start() {
-            Some(ForInitializer::Variable(
-                self.parse_variable_declaration(false, false)?,
-            ))
+        } else if self.is_declaration_start() {
+            let declaration = self.parse_typed_declaration(true, false, false)?;
+            let Declaration::Variable(variable) = declaration else {
+                unreachable!()
+            };
+            Some(ForInitializer::Variable(variable))
         } else {
             Some(ForInitializer::Expression(self.parse_expression(0)?))
         };
         self.expect_operator(Operator::Semicolon, "after `march` initializer")?;
-
         let condition = if self.check_operator(Operator::Semicolon) {
             None
         } else {
             Some(self.parse_expression(0)?)
         };
         self.expect_operator(Operator::Semicolon, "after `march` condition")?;
-
         let update = if self.check_operator(Operator::RightParen) {
             None
         } else {
@@ -645,90 +717,11 @@ impl Parser {
         })
     }
 
-    fn parse_return_statement(&mut self) -> Result<Statement, ParseError> {
-        let start = self.expect_keyword(Keyword::Withdraw)?.start;
-        let value = if self.check_operator(Operator::Semicolon) {
-            None
-        } else {
-            Some(self.parse_expression(0)?)
-        };
-        let end = self
-            .expect_operator(Operator::Semicolon, "after `withdraw`")?
-            .end;
-        Ok(Statement {
-            kind: StatementKind::Return(value),
-            span: Span { start, end },
-        })
-    }
-
-    fn parse_loop_control(&mut self, is_break: bool) -> Result<Statement, ParseError> {
-        let keyword = if is_break {
-            Keyword::Rally
-        } else {
-            Keyword::Advance
-        };
-        let start = self.expect_keyword(keyword)?.start;
-        let end = self
-            .expect_operator(
-                Operator::Semicolon,
-                if is_break {
-                    "after `rally`"
-                } else {
-                    "after `advance`"
-                },
-            )?
-            .end;
-        Ok(Statement {
-            kind: if is_break {
-                StatementKind::Break
-            } else {
-                StatementKind::Continue
-            },
-            span: Span { start, end },
-        })
-    }
-
-    fn parse_throw_statement(&mut self) -> Result<Statement, ParseError> {
-        let start = self.expect_keyword(Keyword::Mutiny)?.start;
-        let value = self.parse_expression(0)?;
-        let end = self
-            .expect_operator(Operator::Semicolon, "after `mutiny` expression")?
-            .end;
-        Ok(Statement {
-            kind: StatementKind::Throw(value),
-            span: Span { start, end },
-        })
-    }
-
-    fn parse_try_catch_statement(&mut self) -> Result<Statement, ParseError> {
-        let start = self.expect_keyword(Keyword::Parley)?.start;
-        let body = self.parse_block()?;
-        self.expect_keyword(Keyword::Resolve)?;
-        self.expect_operator(Operator::LeftParen, "after `resolve`")?;
-        self.expect_keyword(Keyword::String)?;
-        let exception_name = self.expect_identifier("as exception name")?;
-        self.expect_operator(Operator::RightParen, "after exception declaration")?;
-        let handler = self.parse_block()?;
-        Ok(Statement {
-            span: Span {
-                start,
-                end: handler.span.end,
-            },
-            kind: StatementKind::TryCatch {
-                body,
-                exception_name,
-                handler,
-            },
-        })
-    }
-
-    fn parse_expression(&mut self, minimum_binding_power: u8) -> Result<Expression, ParseError> {
+    fn parse_expression(&mut self, min_bp: u8) -> Result<Expression, ParseError> {
         let mut left = self.parse_prefix_expression()?;
-
         loop {
-            // Postfix operators bind more tightly than every infix operator.
             if self.check_operator(Operator::LeftParen) {
-                if 15 < minimum_binding_power {
+                if 15 < min_bp {
                     break;
                 }
                 let start = left.span.start;
@@ -757,8 +750,8 @@ impl Parser {
                 };
                 continue;
             }
-            if self.check_operator(Operator::Dot) {
-                if 15 < minimum_binding_power {
+            if self.check_operator(Operator::Dot) || self.check_operator(Operator::Arrow) {
+                if 15 < min_bp {
                     break;
                 }
                 self.advance();
@@ -774,21 +767,40 @@ impl Parser {
                 };
                 continue;
             }
-            if let Some(operator) = self.peek_operator() {
-                let unary = match operator {
+            if self.check_operator(Operator::LeftBracket) {
+                if 15 < min_bp {
+                    break;
+                }
+                self.advance();
+                let index = self.parse_expression(0)?;
+                let end = self
+                    .expect_operator(Operator::RightBracket, "after index expression")?
+                    .end;
+                let start = left.span.start;
+                left = Expression {
+                    kind: ExpressionKind::Index {
+                        object: Box::new(left),
+                        index: Box::new(index),
+                    },
+                    span: Span { start, end },
+                };
+                continue;
+            }
+            if let Some(op) = self.peek_operator() {
+                let post = match op {
                     Operator::PlusPlus => Some(UnaryOperator::Increment),
                     Operator::MinusMinus => Some(UnaryOperator::Decrement),
                     _ => None,
                 };
-                if let Some(unary) = unary {
-                    if 15 < minimum_binding_power {
+                if let Some(operator) = post {
+                    if 15 < min_bp {
                         break;
                     }
-                    let end = self.advance().expect("peeked operator exists").span.end;
+                    let end = self.advance().expect("postfix exists").span.end;
                     let start = left.span.start;
                     left = Expression {
                         kind: ExpressionKind::Unary {
-                            operator: unary,
+                            operator,
                             operand: Box::new(left),
                             is_postfix: true,
                         },
@@ -797,16 +809,13 @@ impl Parser {
                     continue;
                 }
             }
-
             if self.check_operator(Operator::Question) {
-                const CONDITIONAL_BP: u8 = 3;
-                if CONDITIONAL_BP < minimum_binding_power {
+                if 3 < min_bp {
                     break;
                 }
                 self.advance();
                 let then_value = self.parse_expression(0)?;
                 self.expect_operator(Operator::Colon, "in conditional expression")?;
-                // The third operand is an assignment-expression in C++.
                 let else_value = self.parse_expression(2)?;
                 let start = left.span.start;
                 let end = else_value.span.end;
@@ -820,18 +829,17 @@ impl Parser {
                 };
                 continue;
             }
-
             let Some(operator) = self.peek_operator() else {
                 break;
             };
-            let Some((left_bp, right_bp, infix)) = infix_binding_power(operator) else {
+            let Some((lbp, rbp, infix)) = infix_binding_power(operator) else {
                 break;
             };
-            if left_bp < minimum_binding_power {
+            if lbp < min_bp {
                 break;
             }
             self.advance();
-            let right = self.parse_expression(right_bp)?;
+            let right = self.parse_expression(rbp)?;
             let start = left.span.start;
             let end = right.span.end;
             let kind = match infix {
@@ -861,12 +869,14 @@ impl Parser {
                 Operator::Minus => Some(UnaryOperator::Negate),
                 Operator::Bang => Some(UnaryOperator::LogicalNot),
                 Operator::Tilde => Some(UnaryOperator::BitwiseNot),
+                Operator::Ampersand => Some(UnaryOperator::AddressOf),
+                Operator::Star => Some(UnaryOperator::Dereference),
                 Operator::PlusPlus => Some(UnaryOperator::Increment),
                 Operator::MinusMinus => Some(UnaryOperator::Decrement),
                 _ => None,
             };
             if let Some(operator) = unary {
-                let start = self.advance().expect("peeked operator exists").span.start;
+                let start = self.advance().expect("prefix operator exists").span.start;
                 let operand = self.parse_expression(14)?;
                 let end = operand.span.end;
                 return Ok(Expression {
@@ -879,7 +889,6 @@ impl Parser {
                 });
             }
         }
-
         let token = self
             .peek()
             .ok_or_else(|| self.expected_error("an expression"))?;
@@ -887,41 +896,25 @@ impl Parser {
         let end = token.span.end;
         let kind = match &token.kind {
             TokenKind::Identifier(_) => {
-                let TokenKind::Identifier(name) = self.advance().expect("peeked token exists").kind
-                else {
-                    unreachable!()
-                };
-                ExpressionKind::Identifier(name)
+                ExpressionKind::Identifier(self.parse_qualified_identifier()?)
             }
-            TokenKind::IntegerLiteral(_) => {
-                let TokenKind::IntegerLiteral(value) =
-                    self.advance().expect("peeked token exists").kind
-                else {
-                    unreachable!()
-                };
-                ExpressionKind::Literal(Literal::Integer(value))
-            }
-            TokenKind::FloatingLiteral(_) => {
-                let TokenKind::FloatingLiteral(value) =
-                    self.advance().expect("peeked token exists").kind
-                else {
-                    unreachable!()
-                };
-                ExpressionKind::Literal(Literal::Floating(value))
-            }
+            TokenKind::IntegerLiteral(_) => match self.advance().expect("literal exists").kind {
+                TokenKind::IntegerLiteral(v) => ExpressionKind::Literal(Literal::Integer(v)),
+                _ => unreachable!(),
+            },
+            TokenKind::FloatingLiteral(_) => match self.advance().expect("literal exists").kind {
+                TokenKind::FloatingLiteral(v) => ExpressionKind::Literal(Literal::Floating(v)),
+                _ => unreachable!(),
+            },
             TokenKind::BooleanLiteral(value) => {
                 let value = *value;
                 self.advance();
                 ExpressionKind::Literal(Literal::Boolean(value))
             }
-            TokenKind::StringLiteral(_) => {
-                let TokenKind::StringLiteral(value) =
-                    self.advance().expect("peeked token exists").kind
-                else {
-                    unreachable!()
-                };
-                ExpressionKind::Literal(Literal::String(value))
-            }
+            TokenKind::StringLiteral(_) => match self.advance().expect("literal exists").kind {
+                TokenKind::StringLiteral(v) => ExpressionKind::Literal(Literal::String(v)),
+                _ => unreachable!(),
+            },
             TokenKind::CharacterLiteral(value) => {
                 let value = *value;
                 self.advance();
@@ -930,14 +923,6 @@ impl Parser {
             TokenKind::Keyword(Keyword::This) => {
                 self.advance();
                 ExpressionKind::This
-            }
-            TokenKind::Keyword(Keyword::Signal) => {
-                self.advance();
-                ExpressionKind::Signal
-            }
-            TokenKind::Keyword(Keyword::Listen) => {
-                self.advance();
-                ExpressionKind::Listen
             }
             TokenKind::Operator(Operator::LeftParen) => {
                 self.advance();
@@ -950,17 +935,6 @@ impl Parser {
                 };
                 return Ok(expression);
             }
-            TokenKind::Operator(Operator::Arrow) => {
-                return Err(
-                    self.error_here("`->` member access is reserved but not supported; use `.`")
-                )
-            }
-            TokenKind::Operator(Operator::Scope) => {
-                return Err(self.error_here("scope resolution `::` is reserved but not supported"))
-            }
-            TokenKind::Operator(Operator::LeftBracket) => {
-                return Err(self.error_here("array expressions are not supported yet"))
-            }
             other => return Err(self.error_here(format!("expected an expression, found {other}"))),
         };
         Ok(Expression {
@@ -969,26 +943,41 @@ impl Parser {
         })
     }
 
-    fn is_variable_declaration_start(&self) -> bool {
-        let Some(first) = self.peek() else {
-            return false;
+    fn parse_qualified_identifier(&mut self) -> Result<String, ParseError> {
+        let mut name = self.expect_identifier("as name")?;
+        while self.take_operator(Operator::Scope).is_some() {
+            name.push_str("::");
+            name.push_str(&self.expect_identifier("after `::`")?);
+        }
+        Ok(name)
+    }
+
+    fn is_declaration_start(&self) -> bool {
+        let offset = if self.peek_keyword(Keyword::Constant) {
+            1
+        } else {
+            0
         };
-        if matches!(first.kind, TokenKind::Keyword(Keyword::Const)) {
-            return self.peek_n().is_some_and(|token| {
-                is_type_keyword(&token.kind)
-                    || (matches!(token.kind, TokenKind::Identifier(_))
-                        && self
-                            .peek_at(2)
-                            .is_some_and(|next| matches!(next.kind, TokenKind::Identifier(_))))
-            });
+        match self.tokens.get(self.cursor + offset).map(|t| &t.kind) {
+            Some(TokenKind::Keyword(keyword)) => is_type_keyword(*keyword),
+            Some(TokenKind::Identifier(_)) => {
+                let mut index = self.cursor + offset + 1;
+                while matches!(
+                    self.tokens.get(index).map(|t| &t.kind),
+                    Some(TokenKind::Operator(Operator::Scope))
+                ) {
+                    index += 2;
+                }
+                matches!(
+                    self.tokens.get(index).map(|t| &t.kind),
+                    Some(TokenKind::Identifier(_) | TokenKind::Operator(Operator::Star))
+                ) || matches!(
+                    self.tokens.get(index).map(|t| &t.kind),
+                    Some(TokenKind::Operator(Operator::Scope))
+                )
+            }
+            _ => false,
         }
-        if is_type_keyword(&first.kind) {
-            return true;
-        }
-        matches!(first.kind, TokenKind::Identifier(_))
-            && self
-                .peek_n()
-                .is_some_and(|token| matches!(token.kind, TokenKind::Identifier(_)))
     }
 
     fn expect_identifier(&mut self, context: &str) -> Result<String, ParseError> {
@@ -999,77 +988,61 @@ impl Parser {
             }) => Ok(name),
             Some(token) => Err(self.error_at(
                 token.span,
-                format!("expected an identifier {context}, found {}", token.kind),
+                format!("expected identifier {context}, found {}", token.kind),
             )),
-            None => Err(self.expected_error(&format!("an identifier {context}"))),
+            None => Err(self.expected_error(&format!("identifier {context}"))),
         }
     }
 
     fn expect_keyword(&mut self, keyword: Keyword) -> Result<Span, ParseError> {
-        if let Some(span) = self.take_keyword(keyword) {
-            Ok(span)
-        } else {
-            Err(self.expected_error(&format!("`{}`", keyword.spelling())))
-        }
+        self.take_keyword(keyword)
+            .ok_or_else(|| self.expected_error(&format!("`{}`", keyword.spelling())))
     }
 
     fn expect_operator(&mut self, operator: Operator, context: &str) -> Result<Span, ParseError> {
-        if let Some(span) = self.take_operator(operator) {
-            Ok(span)
-        } else {
+        self.take_operator(operator).ok_or_else(|| {
             let found = self
                 .peek()
-                .map_or_else(|| "end of file".to_owned(), |token| token.kind.to_string());
-            Err(self.error_here(format!(
+                .map_or_else(|| "end of file".to_owned(), |t| t.kind.to_string());
+            self.error_here(format!(
                 "expected `{}` {context}, found {found}",
                 operator.spelling()
-            )))
-        }
+            ))
+        })
     }
 
+    fn peek_keyword(&self, keyword: Keyword) -> bool {
+        matches!(self.peek().map(|t| &t.kind), Some(TokenKind::Keyword(found)) if *found == keyword)
+    }
     fn check_keyword(&self, keyword: Keyword) -> bool {
-        matches!(self.peek().map(|token| &token.kind), Some(TokenKind::Keyword(found)) if *found == keyword)
+        self.peek_keyword(keyword)
     }
-
     fn take_keyword(&mut self, keyword: Keyword) -> Option<Span> {
         if self.check_keyword(keyword) {
-            self.advance().map(|token| token.span)
+            self.advance().map(|t| t.span)
         } else {
             None
         }
     }
-
-    fn check_operator(&self, operator: Operator) -> bool {
-        self.peek_operator() == Some(operator)
-    }
-
     fn peek_operator(&self) -> Option<Operator> {
-        match self.peek().map(|token| &token.kind) {
-            Some(TokenKind::Operator(operator)) => Some(*operator),
+        match self.peek().map(|t| &t.kind) {
+            Some(TokenKind::Operator(op)) => Some(*op),
             _ => None,
         }
     }
-
+    fn check_operator(&self, operator: Operator) -> bool {
+        self.peek_operator() == Some(operator)
+    }
     fn take_operator(&mut self, operator: Operator) -> Option<Span> {
         if self.check_operator(operator) {
-            self.advance().map(|token| token.span)
+            self.advance().map(|t| t.span)
         } else {
             None
         }
     }
-
-    fn peek_n(&self) -> Option<&Token> {
-        self.peek_at(1)
+    fn peek_n_is_operator(&self, operator: Operator) -> bool {
+        matches!(self.tokens.get(self.cursor + 1).map(|t| &t.kind), Some(TokenKind::Operator(found)) if *found == operator)
     }
-
-    fn peek_at(&self, offset: usize) -> Option<&Token> {
-        self.tokens.get(self.cursor + offset)
-    }
-
-    fn peek_n_is_operator(&self, n: usize, operator: Operator) -> bool {
-        matches!(self.tokens.get(self.cursor + n).map(|token| &token.kind), Some(TokenKind::Operator(found)) if *found == operator)
-    }
-
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.cursor)
     }
@@ -1083,50 +1056,40 @@ impl Parser {
             kind: std::mem::replace(&mut stored.kind, TokenKind::EndOfFile),
             span: stored.span,
         };
-        self.last_span = Some(token.span);
         self.cursor += 1;
+        self.last_span = Some(token.span);
         Some(token)
     }
-
     fn at_end(&self) -> bool {
         self.peek()
             .is_none_or(|token| matches!(token.kind, TokenKind::EndOfFile))
     }
-
     fn current_span(&self) -> Span {
         self.peek()
-            .map(|token| token.span)
+            .map(|t| t.span)
             .unwrap_or_else(|| self.previous_span())
     }
-
     fn previous_span(&self) -> Span {
         self.last_span
-            .or_else(|| self.tokens.first().map(|token| token.span))
-            .unwrap_or_else(|| Span {
-                start: Position {
+            .or_else(|| self.tokens.first().map(|t| t.span))
+            .unwrap_or_else(|| {
+                let p = Position {
                     offset: 0,
                     line: 1,
                     column: 1,
-                },
-                end: Position {
-                    offset: 0,
-                    line: 1,
-                    column: 1,
-                },
+                };
+                Span { start: p, end: p }
             })
     }
-
     fn error_here(&self, message: impl Into<String>) -> ParseError {
         self.error_at(self.current_span(), message)
     }
-
     fn expected_error(&self, expected: &str) -> ParseError {
         let found = self
             .peek()
-            .map_or("end of file".to_owned(), |token| token.kind.to_string());
+            .map_or("end of file".to_owned(), |t| t.kind.to_string());
         self.error_here(format!("expected {expected}, found {found}"))
     }
-
     fn error_at(&self, span: Span, message: impl Into<String>) -> ParseError {
         ParseError::new(&self.filename, self.source.as_deref(), span, message)
     }
@@ -1138,23 +1101,26 @@ enum Infix {
     Assignment(AssignmentOperator),
 }
 
-fn is_type_keyword(kind: &TokenKind) -> bool {
+fn is_type_keyword(keyword: Keyword) -> bool {
     matches!(
-        kind,
-        TokenKind::Keyword(
-            Keyword::Void
-                | Keyword::Bool
-                | Keyword::Char
-                | Keyword::Int
-                | Keyword::Long
-                | Keyword::Short
-                | Keyword::Float
-                | Keyword::Double
-                | Keyword::String
-                | Keyword::Auto
-                | Keyword::Signed
-                | Keyword::Unsigned
-        )
+        keyword,
+        Keyword::Void
+            | Keyword::Bool
+            | Keyword::Char
+            | Keyword::Byte
+            | Keyword::Int
+            | Keyword::I8
+            | Keyword::I16
+            | Keyword::I32
+            | Keyword::I64
+            | Keyword::U8
+            | Keyword::U16
+            | Keyword::U32
+            | Keyword::U64
+            | Keyword::Usize
+            | Keyword::Float
+            | Keyword::Double
+            | Keyword::String
     )
 }
 
@@ -1162,7 +1128,7 @@ fn infix_binding_power(operator: Operator) -> Option<(u8, u8, Infix)> {
     use AssignmentOperator as A;
     use BinaryOperator as B;
     use Infix::{Assignment, Binary};
-    let (precedence, right_associative, infix) = match operator {
+    let (p, right, infix) = match operator {
         Operator::Comma => (1, false, Binary(B::Comma)),
         Operator::Equal => (2, true, Assignment(A::Assign)),
         Operator::PlusEqual => (2, true, Assignment(A::Add)),
@@ -1173,8 +1139,6 @@ fn infix_binding_power(operator: Operator) -> Option<(u8, u8, Infix)> {
         Operator::AmpersandEqual => (2, true, Assignment(A::BitwiseAnd)),
         Operator::PipeEqual => (2, true, Assignment(A::BitwiseOr)),
         Operator::CaretEqual => (2, true, Assignment(A::BitwiseXor)),
-        Operator::ShiftLeftEqual => (2, true, Assignment(A::ShiftLeft)),
-        Operator::ShiftRightEqual => (2, true, Assignment(A::ShiftRight)),
         Operator::PipePipe => (4, false, Binary(B::LogicalOr)),
         Operator::AmpersandAmpersand => (5, false, Binary(B::LogicalAnd)),
         Operator::Pipe => (6, false, Binary(B::BitwiseOr)),
@@ -1186,8 +1150,6 @@ fn infix_binding_power(operator: Operator) -> Option<(u8, u8, Infix)> {
         Operator::LessEqual => (10, false, Binary(B::LessEqual)),
         Operator::Greater => (10, false, Binary(B::Greater)),
         Operator::GreaterEqual => (10, false, Binary(B::GreaterEqual)),
-        Operator::ShiftLeft => (11, false, Binary(B::ShiftLeft)),
-        Operator::ShiftRight => (11, false, Binary(B::ShiftRight)),
         Operator::Plus => (12, false, Binary(B::Add)),
         Operator::Minus => (12, false, Binary(B::Subtract)),
         Operator::Star => (13, false, Binary(B::Multiply)),
@@ -1195,11 +1157,5 @@ fn infix_binding_power(operator: Operator) -> Option<(u8, u8, Infix)> {
         Operator::Percent => (13, false, Binary(B::Remainder)),
         _ => return None,
     };
-    let left_bp = precedence;
-    let right_bp = if right_associative {
-        precedence
-    } else {
-        precedence + 1
-    };
-    Some((left_bp, right_bp, infix))
+    Some((p, if right { p } else { p + 1 }, infix))
 }

@@ -1,0 +1,5 @@
+muster "import_bad_module.wpp";
+
+int main() {
+    return helper();
+}

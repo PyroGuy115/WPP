@@ -1,6 +1,10 @@
-muster <wagner/io>;
+muster <wagner/console>;
 
-command int main() {
-    signal << "Hello, Wagner++!" << '\n';
-    withdraw 0;
+void greet() {
+    broadcast("Hello from Wagner++!");
+}
+
+int main() {
+    greet();
+    return 0;
 }

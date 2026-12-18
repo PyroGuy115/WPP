@@ -1,8 +1,8 @@
 use std::env;
-use std::fs;
 use std::process::ExitCode;
 
-use crate::{lex_named, parser::parse_named};
+use crate::{compiler::validate_file, lex_named};
+use std::fs;
 
 pub fn run() -> ExitCode {
     run_with_args(env::args().skip(1))
@@ -68,16 +68,9 @@ fn lex_file(path: &str) -> ExitCode {
 }
 
 fn check_file(path: &str) -> ExitCode {
-    let source = match fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(error) => {
-            eprintln!("wpp: cannot read `{path}`: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match parse_named(path, &source) {
+    match validate_file(path) {
         Ok(_) => {
-            println!("wpp: syntax is valid (semantic checking is under development)");
+            println!("wpp: semantic analysis succeeded");
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -98,7 +91,7 @@ fn print_help() {
     println!();
     println!("Commands:");
     println!("  build <file.wpp>  Build a native executable (under development)");
-    println!("  check <file.wpp>  Parse source and report syntax errors");
+    println!("  check <file.wpp>  Parse source and check names and types");
     println!("  run <file.wpp>    Build and run a source file (under development)");
     println!("  lex <file.wpp>    Print source tokens");
     println!();

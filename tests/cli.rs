@@ -34,20 +34,38 @@ fn build_and_run_report_development_status() {
 fn check_parses_wagner_source_and_reports_syntax_errors() {
     let valid = wpp(&["check", "examples/hello.wpp"]);
     assert!(valid.status.success());
-    assert!(String::from_utf8_lossy(&valid.stdout).contains("syntax is valid"));
+    assert!(String::from_utf8_lossy(&valid.stdout).contains("semantic analysis succeeded"));
 
     let invalid = wpp(&["check", "tests/fixtures/parser_error.wpp"]);
     assert!(!invalid.status.success());
     let diagnostic = String::from_utf8_lossy(&invalid.stderr);
     assert!(diagnostic.contains("tests/fixtures/parser_error.wpp:3:1: error:"));
     assert!(diagnostic.contains("expected `;` after variable declaration"));
+
+    let invalid = wpp(&["check", "tests/fixtures/semantic_error.wpp"]);
+    assert!(!invalid.status.success());
+    let diagnostic = String::from_utf8_lossy(&invalid.stderr);
+    assert!(diagnostic.contains("error: cannot initialize `int` with `string`"));
+    assert!(diagnostic.contains("tests/fixtures/semantic_error.wpp:2:"));
+}
+
+#[test]
+fn check_loads_quoted_modules_and_locates_imported_semantic_errors() {
+    let valid = wpp(&["check", "tests/fixtures/import_main.wpp"]);
+    assert!(valid.status.success());
+
+    let invalid = wpp(&["check", "tests/fixtures/import_bad_main.wpp"]);
+    assert!(!invalid.status.success());
+    let diagnostic = String::from_utf8_lossy(&invalid.stderr);
+    assert!(diagnostic.contains("tests/fixtures/import_bad_module.wpp:2:12"));
+    assert!(diagnostic.contains("return missing_value;"));
 }
 
 #[test]
 fn lex_command_runs_on_a_wagner_source_file() {
     let output = wpp(&["lex", "examples/hello.wpp"]);
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("keyword `command`"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("keyword `int`"));
 }
 
 #[test]

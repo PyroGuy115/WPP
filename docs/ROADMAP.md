@@ -2,51 +2,53 @@
 
 ## Phase 1: Project foundation — implemented
 
-- Create the Rust/Cargo project and modular source directory layout.
+- Establish the Rust/Cargo project, modular source layout, versioned CLI, and documentation.
 - Detect and document the host, Rust, LLVM, and Clang toolchain.
-- Implement `wpp --version`, `wpp --help`, and the initial CLI routes.
-- Keep `wpp lex` working and expose the `build`, `check`, and `run` routes; `check` gained syntax parsing in Phase 4.
-- Add language, keyword, architecture, and roadmap documentation plus unit and integration tests.
-- Verify with `cargo fmt --all -- --check`, `cargo build`, and `cargo test --all-targets`.
+- Provide `wpp --version`, `wpp --help`, `wpp lex`, `wpp check`, `wpp build`, and `wpp run` routes.
+- Verify the Cargo project and CLI with unit and integration tests.
 
-## Phase 2: Official language design — implemented
+## Phase 2: Language design — revised and implemented
 
-- Define the initial grammar, keyword meanings, type rules, scope, function rules, operator precedence, formations, accords, imports, streams, exceptions, and termination behavior.
-- Mark unsupported and future syntax explicitly before parser implementation.
-- Add `string` and `auto` to the lexer vocabulary to match the initial type design.
+- Define the official C++-style syntax using `formation`, `front`, `otherwise`, `hold`, `march`, `return`, `constant`, `expose`, and `conceal`.
+- Replace the original proposal's `command`/`withdraw` and stream operators with ordinary function declarations, `return`, and `broadcast(...)`.
+- Specify types, imports, scopes, structures, interfaces, enums, namespaces, expressions, and type conversions in the language reference.
 
 ## Phase 3: Lexer — implemented
 
-- Recognize language and conventional type/access keywords, literals, operators, and punctuation.
-- Track source filenames, byte offsets, line/column positions, and provide source excerpts for lexical errors.
-- Detect malformed numbers, strings, character literals, comments, escapes, and invalid characters.
-- Verify all token spellings and invalid-input cases with unit tests; retain CLI coverage with integration tests.
-- Verify with 17 lexer unit tests, 4 CLI integration tests, and a release build.
+- Recognize current language/type keywords, literals, operators, and punctuation.
+- Track filenames, byte offsets, line/column locations, and render source excerpts for errors.
+- Detect malformed numbers, strings, characters, escapes, comments, and invalid characters.
+- Cover token forms and error cases with lexer tests.
 
 ## Phase 4: Parser and abstract syntax tree — implemented
 
-- Define structured AST nodes and source spans for programs, imports, types, variables, formations, accords, functions, statements, and expressions.
-- Parse prototypes, definitions, parameters, declarations, nested blocks, imports, stream expressions, control flow, exceptions, and member access.
-- Use a Pratt parser for expressions with C++-style precedence and associativity, including assignments, conditional expressions, calls, and postfix operators.
-- Report source-located syntax errors with filename, line, column, excerpt, and caret.
-- Implement syntax-only `wpp check`; semantic analysis and type checking remain Phase 5 work.
-- Verify with 12 parser integration tests, 5 CLI integration tests, 17 lexer unit tests, a release build, and a full Cargo test run.
+- Parse imports, functions and prototypes, formations, interfaces, enums, namespaces, variables, statements, and expressions into structured AST nodes.
+- Use a Pratt parser for expressions and report source-located syntax errors.
+- Reject the superseded `command`, `withdraw`, and stream-expression syntax.
 
-## Phase 5: Semantic analysis and type checking — planned
+## Phase 5: Semantic analysis and type checking — implemented
 
-- Resolve names, scopes, imports, and formation members.
-- Check types and control-flow rules before code generation.
+- Build symbol registries for globals, locals, parameters, functions and overloads, formations and members, interfaces, enums, namespaces, and imports.
+- Check lexical scope and shadowing, names, declaration conflicts, initialization, access control, and recursive formation layouts.
+- Type-check expressions, assignments, calls, overloads, returns, control flow, pointers, arrays, members, and interface conformance.
+- Make `wpp check` stop on lexical, syntax, or semantic errors. Later stages should consume only `ValidatedProgram` values.
+- Cover successful programs and semantic errors with integration tests.
 
 ## Phase 6: LLVM IR generation — planned
 
-- Lower the typed AST to LLVM IR for Linux x86-64.
-- Verify generated IR and report unsupported constructs.
+- Lower semantically validated Wagner++ ASTs to LLVM IR for Linux x86-64.
+- Verify generated IR and reject constructs that do not yet have a backend implementation.
 
 ## Phase 7: Optimization and native executable output — planned
 
-- Run LLVM optimization passes.
-- Emit native object code and link ELF executables through the system toolchain.
+- Run LLVM optimization passes, emit native object files, and link ELF executables.
+- Implement `wpp build` and `wpp run` only when the full native path is tested.
 
 ## Phase 8: Standard library and language completion — planned
 
-- Add the Wagner++ standard library and expand the language in tested, documented increments.
+- Implement the `wagner` modules, beginning with console I/O, and document their exported APIs.
+- Expand language features in tested increments.
+
+## Current boundary
+
+`wpp check` performs semantic analysis. `wpp build` and `wpp run` still report that native code generation is under development; no LLVM IR generator or interpreter is present yet.

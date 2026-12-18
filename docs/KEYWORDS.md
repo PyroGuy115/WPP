@@ -1,53 +1,50 @@
 # Wagner++ Keywords
 
-This list defines the language spellings and their status in the initial design. `docs/LANGUAGE_SPEC.md` defines their grammar and semantics.
+This is the keyword set for the current language revision. The earlier `command`/`withdraw`/stream proposal was superseded; those words are ordinary identifiers, not aliases.
 
 ## Language keywords
 
-| Keyword | Meaning and initial status |
+| Keyword | Meaning |
 | --- | --- |
-| `command` | Declares a function or method. |
-| `formation` | Declares a class-like value type with fields and methods. |
-| `accord` | Declares a contract of required method signatures. Formations may implement accords. |
-| `front` | Conditional statement (`if`). |
-| `otherwise` | Alternative branch (`else`). |
-| `hold` | Conditional loop (`while`). |
-| `march` | Three-clause loop (`for`). |
-| `withdraw` | Return from the current command. |
-| `rally` | Exit the innermost loop (`break`). |
-| `advance` | Continue the innermost loop (`continue`). |
-| `muster` | Import a standard module or source file. |
-| `mutiny` | Throw a string exception. |
-| `parley` | Begin a string exception-handling block (`try`). |
-| `resolve` | Catch the exception from a `parley` block (`catch`). |
-| `signal` | Standard output stream expression; requires `<wagner/io>`. |
-| `listen` | Standard input stream expression; requires `<wagner/io>`. |
-| `ceasefire` | Terminate the process successfully. |
+| `formation` | Declares a structure with fields and methods. |
+| `front` | Starts an `if` statement. |
+| `otherwise` | Starts an `else` branch. |
+| `hold` | Starts a `while` loop. |
+| `march` | Starts a C-style three-clause `for` loop. |
+| `return` | Returns from the current function. |
+| `rally` | Breaks out of the innermost loop. |
+| `advance` | Continues the innermost loop. |
+| `muster` | Imports a standard module or `.wpp` source file. |
+| `constant` | Declares a variable or field that cannot be assigned after initialization. |
+| `expose` | Makes following formation members publicly accessible. |
+| `conceal` | Makes following formation members accessible only inside their formation. |
+| `interface` | Declares required method signatures. |
+| `enum` | Declares a nominal enumeration and its variants. |
+| `namespace` | Groups declarations under a qualified name. |
+| `this` | Refers to the current formation value inside a method. |
 
-## Initial types and type-related words
+`otherwise` may only follow a `front` branch. `rally` and `advance` are valid only inside `hold` or `march` loops.
 
-| Word | Status |
+## Built-in types
+
+| Keyword | Initial type |
 | --- | --- |
-| `void` | Supported function return type; not a value type. |
-| `bool` | Supported boolean type. |
-| `char` | Supported Unicode scalar type. |
-| `int` | Supported signed 32-bit integer type. |
-| `float` | Supported IEEE-754 binary32 type. |
-| `double` | Supported IEEE-754 binary64 type. |
-| `string` | Supported UTF-8 string value type. |
-| `auto` | Supported variable declaration specifier; infers a value type from an initializer. |
-| `const` | Makes a variable or field immutable after initialization. |
+| `void` | Function return type only. |
+| `bool` | Boolean. |
+| `char` | Unicode scalar value. |
+| `byte` | Unsigned 8-bit integer. |
+| `int` | Signed 32-bit integer. |
+| `i8`, `i16`, `i32`, `i64` | Signed fixed-width integers. |
+| `u8`, `u16`, `u32`, `u64` | Unsigned fixed-width integers. |
+| `usize` | Unsigned pointer-sized integer (64-bit on the initial target). |
+| `float` | IEEE-754 binary32. |
+| `double` | IEEE-754 binary64. |
+| `string` | UTF-8 string value. |
 
-Fixed-width integer types are planned as `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`, and `uint64`. They are not in the initial type system. `int` remains signed 32-bit.
+Pointer types use a C-style suffix, such as `int*`. Arrays use a declaration suffix, such as `int values[4]`.
 
-## Other reserved words
+## Literals and ordinary names
 
-`true` and `false` are boolean literals. `public` and `private` are formation access labels. `this` refers to the current formation value inside a method.
+`true` and `false` are boolean literals. `broadcast` is a standard-library function exported by `<wagner/console>`; it is not a keyword. Other names such as `endline` are ordinary identifiers unless a module declares them.
 
-The lexer also reserves `nullptr`, `long`, `short`, `signed`, `unsigned`, `static`, `protected`, `new`, and `delete` for possible future language features. The initial grammar does not accept them as declarations or expressions. In particular, pointers, allocation, static members, protected inheritance, and the corresponding C++ type modifiers are not supported initially.
-
-The C++ spellings `if`, `else`, `while`, `for`, `return`, `break`, `continue`, `import`, `throw`, `try`, `catch`, `class`, and `struct` are not Wagner++ keywords or aliases. They remain ordinary identifiers.
-
-## Standard-library names
-
-`endline` is not a keyword. It is a name exported by `<wagner/io>` and writes a newline and flushes output. Names exported by `<wagner/math>` are specified by the standard library, not by the keyword set.
+The superseded spellings `command`, `withdraw`, `signal`, `listen`, `accord`, `mutiny`, `parley`, `resolve`, and `ceasefire` are ordinary identifiers in this revision. Conventional C++ words such as `if`, `else`, `while`, `for`, `class`, `struct`, `const`, `public`, and `private` are also ordinary identifiers and are not aliases.

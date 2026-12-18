@@ -1,47 +1,52 @@
 # Compiler Architecture
 
-The compiler is organized as a Rust library with a small executable entry point. Each pipeline area has its own module so later phases can be implemented without putting the compiler in one file.
+Wagner++ is implemented as a Rust library and a small `wpp` executable. Frontend stages are separated into modules so the semantic layer and future native backend can evolve independently.
 
-## Detected development environment
+## Development environment
 
 - Host: CachyOS Linux, x86-64, 64-bit.
 - Rust and Cargo: 1.100.1.
 - LLVM and Clang: 23.1.7.
 
-## Current implementation flow
+## Current pipeline
 
 ```text
-src/main.rs -> src/cli.rs -> lexer -> parser -> AST
+src/main.rs -> src/cli.rs -> src/compiler.rs
+                           -> lexer -> parser -> AST
+                           -> semantic analysis -> ValidatedProgram
 ```
 
-`wpp lex <file.wpp>` prints tokens with line and column locations. The parser builds structured declaration, statement, and expression nodes, and reports syntax diagnostics with the source filename, line, column, excerpt, and caret. `wpp check <file.wpp>` currently performs this syntax parse only; it does not resolve names or check types. `--version` and `--help` are available. The `build` and `run` routes remain under development.
+`wpp lex` prints token locations. Parsing produces structured AST nodes and source-located syntax diagnostics. Semantic analysis builds symbol registries, resolves declarations and uses, checks types and control flow, and produces a `SemanticModel`. `wpp check` succeeds only after both frontend and semantic validation succeed. `build` and `run` are currently explicit development placeholders.
 
-The official syntax and intended static semantics are described in `docs/LANGUAGE_SPEC.md` and `docs/KEYWORDS.md`. Parsing and AST construction are implemented; semantic analysis and type checking remain future work.
-
-## Planned pipeline
+The intended next pipeline stage is:
 
 ```text
-CLI -> compiler orchestration -> lexer -> parser -> AST
-    -> semantic analysis and type checking -> LLVM IR
-    -> LLVM optimization -> native object code -> linker -> ELF executable
+ValidatedProgram -> LLVM IR -> LLVM optimization
+                 -> native object code -> system linker -> ELF
 ```
 
-The planned native backend uses LLVM for Linux x86-64. C and C++ are not intermediate languages. No interpreter or virtual machine is planned as the primary execution model.
+No LLVM IR generator or native executable path is implemented yet. Later code generation must accept a `ValidatedProgram`, not an unchecked AST. C and C++ are not intermediate languages; no interpreter or virtual machine is planned as the primary runtime model.
 
-## Source layout
+## Modules
 
 | Path | Responsibility | Status |
 | --- | --- | --- |
-| `src/cli.rs` | Command-line parsing and dispatch | Initial CLI implemented |
-| `src/compiler.rs` | Coordinate compiler phases | Placeholder for later phases |
-| `src/lexer/` | Tokens, source spans, filename tracking, diagnostics, lexical analysis | Implemented |
-| `src/parser/` | Parse tokens into declarations, statements, and Pratt-parsed expressions; report syntax diagnostics | Implemented |
-| `src/ast/` | Structured AST nodes with source spans | Implemented |
-| `src/semantic/` | Name and type analysis | Planned |
-| `src/diagnostics/` | Shared compiler diagnostics | Planned |
+| `src/cli.rs` | Command-line parsing and dispatch | Version, help, lex, check implemented; build/run pending |
+| `src/compiler.rs` | Parse and validate files; load quoted imports | Implemented through semantic validation |
+| `src/lexer/` | Tokens, spans, filename tracking, lexical diagnostics | Implemented |
+| `src/parser/` | Parse declarations, statements, and Pratt expressions | Implemented |
+| `src/ast/` | Structured declarations, statements, types, and expressions | Implemented |
+| `src/semantic/` | Symbols, scope, type checking, control flow, diagnostics | Implemented for the documented initial subset |
+| `src/diagnostics/` | Shared diagnostic infrastructure | Reserved for common diagnostics |
 | `src/codegen/` | LLVM IR generation | Planned |
 | `src/optimizer/` | LLVM optimization | Planned |
 | `src/linker/` | Native executable linking | Planned |
 | `src/runtime/` | Runtime integration | Planned |
-| `std/` | Wagner++ standard library | Planned |
-| `tests/` | CLI and parser integration tests | Implemented for lexer, parser, and syntax-only check |
+| `std/` | Wagner++ standard library | Planned; console is currently a semantic builtin |
+| `tests/` | Lexer, parser, CLI, and semantic integration tests | Implemented |
+
+## Semantic validation boundary
+
+`compiler::validate_source` and `compiler::validate_file` return `ValidatedProgram` only on success. The wrapper contains the AST and semantic model used by later phases. `wpp check` reports lexical, syntax, import, and semantic errors before returning success. The current module loading model supports built-in module paths and recursively loaded quoted source files.
+
+For language details and the implemented subset, see [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md), [KEYWORDS.md](KEYWORDS.md), and [ROADMAP.md](ROADMAP.md).
