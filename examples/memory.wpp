@@ -1,0 +1,14 @@
+muster <wagner/console>;
+
+int main() {
+    byte* buffer = claim(2);
+
+    unsafe {
+        buffer[0] = 65;
+        buffer[1] = 66;
+    }
+
+    broadcast("Allocated two bytes of heap memory.\n");
+    release(buffer);
+    return 0;
+}

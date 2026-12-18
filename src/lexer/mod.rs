@@ -614,6 +614,8 @@ mod tests {
             "namespace",
             "enum",
             "interface",
+            "unsafe",
+            "nullptr",
         ];
         let tokens = kinds(&spellings.join(" "));
         for (token, spelling) in tokens.iter().zip(spellings) {

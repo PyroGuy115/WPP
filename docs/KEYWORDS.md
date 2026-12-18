@@ -22,8 +22,11 @@ This is the keyword set for the current language revision. The earlier `command`
 | `enum` | Declares a nominal enumeration and its variants. |
 | `namespace` | Groups declarations under a qualified name. |
 | `this` | Refers to the current formation value inside a method. |
+| `unsafe` | Marks a block containing raw pointer operations whose safety is the programmer's responsibility. |
 
 `otherwise` may only follow a `front` branch. `rally` and `advance` are valid only inside `hold` or `march` loops.
+
+`nullptr` is a null pointer literal. `claim(size)` and `release(pointer)` are built-in memory functions, not keywords. See [MEMORY_MODEL.md](MEMORY_MODEL.md) for their ownership contract and for the pointer operations that require `unsafe`.
 
 ## Built-in types
 

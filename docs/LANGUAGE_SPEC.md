@@ -4,7 +4,7 @@
 
 This is the official specification for the current Wagner++ syntax. The earlier proposal using `command`, `withdraw`, `signal <<`, and `listen >>` has been superseded. Those spellings are not aliases in this revision.
 
-Wagner++ is statically typed and uses C++-style declarations, braces, parentheses, semicolons, functions, structures, operators, and member access. The compiler frontend, AST, semantic analyzer, and type checker are implemented in Rust. `wpp check` parses and semantically validates a program. LLVM IR generation, native executable generation, and the standard library implementation are future work; the compiler does not use C/C++ as an intermediate language or an interpreter as its primary execution model.
+Wagner++ is statically typed and uses C++-style declarations, braces, parentheses, semicolons, functions, structures, operators, and member access. The compiler is implemented in Rust. `wpp check` parses and semantically validates a program; `wpp build` lowers validated programs to optimized LLVM IR and native Linux x86-64 ELF output. The first native standard-library surface is `<wagner/console>`. The compiler does not use C/C++ as an intermediate language or an interpreter as its primary execution model.
 
 ## Source files and lexical rules
 
@@ -44,7 +44,7 @@ type                  = builtin-type | qualified-name, { "*" } ;
 return-type           = "void" | type ;
 ```
 
-The built-in value types are `bool`, `char`, `byte`, `int`, `float`, `double`, `string`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, and `usize`. `void` is only valid as a function return type. A declared formation or enum name is also a type. Pointer types use suffix stars (`int*`, `char**`). Array dimensions follow a variable's name (`int values[8];`); an unsized array dimension is accepted for parameters.
+The built-in value types are `bool`, `char`, `byte`, `int`, `float`, `double`, `string`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, and `usize`. `void` is only valid as a function return type or as the pointee of `void*`. A declared formation or enum name is also a type. Pointer types use suffix stars (`int*`, `char**`). Array dimensions follow a variable's name (`int values[8];`); an unsized array dimension is accepted for parameters. `nullptr` is the null pointer literal.
 
 Declarations use C++-style order: `int age = 25;`, `int add(int a, int b)`, and `formation Player { ... };`. A function ending in `;` is a prototype; a function with a body is a definition. A prototype and its definition must have the same return and parameter types. Parameter names are required. Functions may be overloaded by parameter types, but not by return type alone. Recursive calls and calls to functions declared later in the same analyzed module set are supported.
 
@@ -67,7 +67,7 @@ int main() {
 }
 ```
 
-The supported statement forms are blocks, local declarations, expression statements, empty statements, `front`/`otherwise`, `hold`, `march`, `return`, `rally`, and `advance`. Simple statements end with semicolons. Conditions for `front`, `hold`, and `march` must have type `bool`; no implicit truthiness conversion is performed.
+The supported statement forms are blocks, local declarations, expression statements, empty statements, `front`/`otherwise`, `hold`, `march`, `return`, `rally`, `advance`, and `unsafe` blocks. Simple statements end with semicolons. Conditions for `front`, `hold`, and `march` must have type `bool`; no implicit truthiness conversion is performed.
 
 ```ebnf
 statement       = block | variable | expression, ";" | ";"
@@ -76,7 +76,8 @@ statement       = block | variable | expression, ";" | ";"
                 | "hold", "(", expression, ")", statement
                 | "march", "(", [ for-init ], ";", [ expression ], ";",
                   [ expression ], ")", statement
-                | "return", [ expression ], ";" | "rally", ";" | "advance", ";" ;
+                | "return", [ expression ], ";" | "rally", ";" | "advance", ";"
+                | "unsafe", block ;
 block           = "{", { statement }, "}" ;
 for-init        = variable-without-semicolon | expression ;
 ```
@@ -142,13 +143,14 @@ The parser recognizes additional shift tokens lexically, but shift expressions a
 - Numeric arithmetic requires a safe common numeric type. `+` also concatenates two strings. `%`, bitwise operators, and `~` require integer types.
 - Relational comparisons require compatible numeric types. Equality supports compatible numeric types and matching `bool`, `char`, `string`, enum, or pointer types.
 - The analyzer permits lossless widening between integer types, `float` to `double`, and integer-to-float conversions only when every source value is exactly representable. Narrowing conversions are rejected except integer literals whose value fits the destination type.
-- Assignment, initialization, function arguments, and returns use those conversion rules. Pointer assignments require matching pointee types; an array can decay to a pointer to its element type or bind to a compatible unsized array parameter. The analyzer rejects taking a mutable pointer to a constant.
-- Unary `&` requires a mutable lvalue. Unary `*` requires a pointer. Increment/decrement and assignments require mutable lvalues. Indexing requires an integer index and an array or pointer base; statically known fixed-array bounds are checked.
+- Assignment, initialization, function arguments, and returns use those conversion rules. Pointer assignments accept matching pointee types and conversions between `void*` and object pointers; `nullptr` converts to any pointer type. An array can decay to a pointer to its element type or bind to a compatible unsized array parameter. The analyzer rejects taking a mutable pointer to a constant.
+- Unary `&` requires a mutable lvalue. Unary `*` requires a pointer and an `unsafe` block. Pointer indexing, indexing an unsized array parameter, pointer member access, pointer arithmetic/increment/decrement, pointer subtraction, and relational pointer comparisons also require `unsafe`. Pointer equality is allowed outside unsafe blocks. `claim(size)` returns `void*`; `release(pointer)` deallocates a pointer returned by `claim`, and both are built-in functions.
+- Indexing requires an integer index and an array or pointer base. Constant out-of-bounds indices into fixed arrays are rejected, and dynamic indices into fixed arrays receive a native runtime bounds check. Pointer and unsized-array indexing has no runtime bounds metadata.
 - Function calls validate arity and argument conversions. Overload selection prefers the lowest conversion cost and diagnoses ambiguity. `broadcast` accepts the displayable scalar, string, enum, or pointer types when `<wagner/console>` is imported.
 - Structure member lookup checks member existence and `expose`/`conceal` access. Method calls apply the same overload and access checks. Since methods have no const qualifier yet, calling a method on a constant formation value is rejected.
 
-The `int` type is signed 32-bit, fixed-width integer types have the width and signedness in their names, `byte` and `u8` are both unsigned 8-bit types with lossless conversions between them, and `usize` is 64-bit for the initial Linux x86-64 target. `char` holds one Unicode scalar. Floating values use IEEE-754 binary32 and binary64. Runtime overflow, bounds checks for dynamic indices, allocation, and string runtime behavior will be finalized with the native backend and standard library.
+The `int` type is signed 32-bit, fixed-width integer types have the width and signedness in their names, `byte` and `u8` are both unsigned 8-bit types with lossless conversions between them, and `usize` is 64-bit for the initial Linux x86-64 target. `char` holds one Unicode scalar. Floating values use IEEE-754 binary32 and binary64. The backend checks runtime indices into fixed arrays and uses LLVM's natural target layout for formations. Raw pointers remain unchecked and can cause undefined behavior; see [MEMORY_MODEL.md](MEMORY_MODEL.md) for allocation, lifetime, alignment, `unsafe`, and layout rules.
 
 ## Diagnostics and compiler boundary
 
-Lexical, syntax, and semantic failures prevent `wpp check` from succeeding. `validate_file` returns a `ValidatedProgram` only after parsing and semantic analysis both succeed. Future code generation must consume that validated representation, never an unchecked AST. The `build` and `run` CLI routes remain under development until LLVM lowering and linking are implemented and tested.
+Lexical, syntax, and semantic failures prevent `wpp check` or `wpp build` from succeeding. `validate_file` returns a `ValidatedProgram` only after parsing and semantic analysis both succeed. Code generation accepts that validated representation, never an unchecked AST. `wpp build --emit-llvm` writes optimized, verified LLVM IR; `--emit-obj` writes an x86-64 object; regular builds link an ELF executable. `wpp run` compiles and runs a temporary native executable. See [ARCHITECTURE.md](ARCHITECTURE.md) for the toolchain and current backend boundary.

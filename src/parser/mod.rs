@@ -581,6 +581,16 @@ impl Parser {
         if self.check_keyword(Keyword::March) {
             return self.parse_for_statement();
         }
+        if let Some(start) = self.take_keyword(Keyword::Unsafe) {
+            let block = self.parse_block()?;
+            return Ok(Statement {
+                span: Span {
+                    start: start.start,
+                    end: block.span.end,
+                },
+                kind: StatementKind::Unsafe(block),
+            });
+        }
         if self.check_keyword(Keyword::Return) {
             let start = self.advance().expect("return keyword exists").span.start;
             let value = if self.check_operator(Operator::Semicolon) {
@@ -923,6 +933,10 @@ impl Parser {
             TokenKind::Keyword(Keyword::This) => {
                 self.advance();
                 ExpressionKind::This
+            }
+            TokenKind::Keyword(Keyword::Nullptr) => {
+                self.advance();
+                ExpressionKind::Literal(Literal::NullPointer)
             }
             TokenKind::Operator(Operator::LeftParen) => {
                 self.advance();

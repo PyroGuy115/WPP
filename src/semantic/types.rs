@@ -3,6 +3,7 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     Void,
+    Null,
     Bool,
     Char,
     Byte,
@@ -145,8 +146,16 @@ impl Type {
             }
         }
         match (self, target) {
+            (Self::Null, Self::Pointer(_)) => Some(1),
+            (Self::Pointer(source), Self::Pointer(destination))
+                if source == destination
+                    || **source == Self::Void
+                    || **destination == Self::Void =>
+            {
+                Some(1)
+            }
             (Self::Array(element, _), Self::Pointer(pointer_element))
-                if element == pointer_element =>
+                if element == pointer_element || **pointer_element == Self::Void =>
             {
                 Some(1)
             }
@@ -164,6 +173,7 @@ impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Void => f.write_str("void"),
+            Self::Null => f.write_str("nullptr"),
             Self::Bool => f.write_str("bool"),
             Self::Char => f.write_str("char"),
             Self::Byte => f.write_str("byte"),

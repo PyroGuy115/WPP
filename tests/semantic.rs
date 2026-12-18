@@ -131,11 +131,11 @@ fn validates_conditions_loops_and_return_types() {
 #[test]
 fn checks_constants_pointer_types_dereference_and_array_bounds() {
     analyze_source(
-        "int main() { int value = 3; int* pointer = &value; *pointer = 5; return value; }",
+        "int main() { int value = 3; int* pointer = &value; unsafe { *pointer = 5; } return value; }",
     )
     .expect("valid pointer reads and writes pass");
 
-    let array_model = analyze_source("int first(int values[]) { return values[0]; }")
+    let array_model = analyze_source("int first(int values[]) { unsafe { return values[0]; } }")
         .expect("unsized array parameter is valid");
     assert_eq!(
         array_model.symbols.functions["first"][0].parameter_types[0],
@@ -146,7 +146,7 @@ fn checks_constants_pointer_types_dereference_and_array_bounds() {
             .conversion_cost_to(&array_model.symbols.functions["first"][0].parameter_types[0]),
         Some(1)
     );
-    analyze_source("int first(int values[]) { return values[0]; } int main() { int values[2]; return first(values); }")
+    analyze_source("int first(int values[]) { unsafe { return values[0]; } } int main() { int values[2]; return first(values); }")
         .expect("fixed arrays decay to compatible unsized array parameters");
 
     let error = one_error("int main() { byte value = 1; int* pointer = &value; return 0; }");
@@ -234,10 +234,43 @@ fn rejects_unsafe_narrowing_and_invalid_pointer_operations() {
     let error = one_error("int main() { i8 small = 200; return 0; }");
     assert!(error.message.contains("cannot initialize `i8` with `int`"));
 
-    let error = one_error("int main() { int value = 1; return *value; }");
+    let error = one_error("int main() { int value = 1; unsafe { return *value; } }");
     assert!(error
         .message
         .contains("cannot dereference non-pointer type `int`"));
+
+    let error = one_error("int main() { int value = 1; int* pointer = &value; return *pointer; }");
+    assert!(error
+        .message
+        .contains("raw pointer dereference requires an `unsafe` block"));
+
+    let error =
+        one_error("int main() { int value = 1; int* pointer = &value; pointer++; return 0; }");
+    assert!(error
+        .message
+        .contains("pointer arithmetic requires an `unsafe` block"));
+
+    let error =
+        one_error("int main() { int value = 1; int* pointer = &value; return pointer[0]; }");
+    assert!(error
+        .message
+        .contains("raw pointer indexing requires an `unsafe` block"));
+
+    let error = one_error("int first(int values[]) { return values[0]; }");
+    assert!(error
+        .message
+        .contains("raw pointer indexing requires an `unsafe` block"));
+
+    analyze_source("int main() { int value = 1; int* pointer = &value; int** address = &pointer; unsafe { pointer = pointer + 1; pointer--; } pointer = nullptr; front (pointer == nullptr) return 0; unsafe { return **address; } }")
+        .expect("pointer types, nullptr and unsafe pointer arithmetic pass");
+
+    analyze_source("int main() { byte* memory = claim(32); unsafe { memory[0] = 7; } release(memory); release(nullptr); return 0; }")
+        .expect("allocation and deallocation accept raw pointer values and nullptr");
+
+    let error = one_error("int main() { release(42); return 0; }");
+    assert!(error
+        .message
+        .contains("release` requires a pointer or `nullptr`"));
 
     analyze_source("int main() { i8 small = 2; int wider = small; return wider; }")
         .expect("lossless integer widening is permitted");

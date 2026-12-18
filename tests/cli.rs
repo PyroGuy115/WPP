@@ -22,15 +22,6 @@ fn version_and_help_are_available() {
 }
 
 #[test]
-fn build_and_run_report_development_status() {
-    for command in ["build", "run"] {
-        let output = wpp(&[command, "hello.wpp"]);
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("under development"));
-    }
-}
-
-#[test]
 fn check_parses_wagner_source_and_reports_syntax_errors() {
     let valid = wpp(&["check", "examples/hello.wpp"]);
     assert!(valid.status.success());

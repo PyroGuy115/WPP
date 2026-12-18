@@ -170,6 +170,7 @@ pub enum StatementKind {
     Return(Option<Expression>),
     Break,
     Continue,
+    Unsafe(Block),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -230,6 +231,7 @@ pub enum Literal {
     Boolean(bool),
     String(String),
     Character(char),
+    NullPointer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

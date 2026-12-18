@@ -78,6 +78,7 @@ struct Analyzer {
     current_structure: Option<String>,
     current_return: Option<Type>,
     loop_depth: usize,
+    unsafe_depth: usize,
     functions_to_check: Vec<FunctionWork>,
     initializers_to_check: Vec<InitializerWork>,
     expression_types: HashMap<Span, Type>,
@@ -101,6 +102,8 @@ impl Analyzer {
             .last()
             .map_or_else(empty_span, |(_, program, _, _)| program.span);
         let mut declaration_kinds = HashMap::new();
+        declaration_kinds.insert("claim".into(), DeclKind::Function);
+        declaration_kinds.insert("release".into(), DeclKind::Function);
         if symbols
             .imported_modules
             .contains_key(&ImportPath::Module(vec!["wagner".into(), "console".into()]))
@@ -133,6 +136,7 @@ impl Analyzer {
             current_structure: None,
             current_return: None,
             loop_depth: 0,
+            unsafe_depth: 0,
             functions_to_check: Vec::new(),
             initializers_to_check: Vec::new(),
             expression_types: HashMap::new(),
@@ -1000,6 +1004,12 @@ impl Analyzer {
                 }
                 false
             }
+            StatementKind::Unsafe(block) => {
+                self.unsafe_depth += 1;
+                let returns = self.check_block(block, true);
+                self.unsafe_depth -= 1;
+                returns
+            }
         }
     }
 
@@ -1020,6 +1030,12 @@ impl Analyzer {
                 span,
                 format!("{context} must have type `bool`, found `{ty}`"),
             );
+        }
+    }
+
+    fn require_unsafe(&mut self, span: Span, operation: &str) {
+        if self.unsafe_depth == 0 {
+            self.error(span, format!("{operation} requires an `unsafe` block"));
         }
     }
 
@@ -1253,6 +1269,7 @@ impl Analyzer {
             Literal::Boolean(_) => Type::Bool,
             Literal::String(_) => Type::String,
             Literal::Character(_) => Type::Char,
+            Literal::NullPointer => Type::Null,
         };
         Some(ExprInfo {
             ty,
@@ -1306,7 +1323,7 @@ impl Analyzer {
         operator: UnaryOperator,
         operand: &Expression,
         postfix: bool,
-        _span: Span,
+        span: Span,
         want_place: bool,
     ) -> Option<ExprInfo> {
         use UnaryOperator as U;
@@ -1328,6 +1345,7 @@ impl Analyzer {
                 })
             }
             U::Dereference => {
+                self.require_unsafe(span, "raw pointer dereference");
                 let value = self.check_expression(operand, false)?;
                 let Type::Pointer(pointee) = value.ty else {
                     self.error(
@@ -1336,6 +1354,10 @@ impl Analyzer {
                     );
                     return None;
                 };
+                if pointee.as_ref() == &Type::Void {
+                    self.error(operand.span, "cannot dereference `void*`");
+                    return None;
+                }
                 Some(ExprInfo {
                     ty: *pointee,
                     lvalue: true,
@@ -1409,11 +1431,19 @@ impl Analyzer {
                     self.error(operand.span, "cannot modify a constant");
                     return None;
                 }
-                if !place.ty.is_numeric() {
+                let pointer = matches!(&place.ty, Type::Pointer(_));
+                if pointer {
+                    self.require_unsafe(span, "pointer arithmetic");
+                    if matches!(&place.ty, Type::Pointer(inner) if **inner == Type::Void) {
+                        self.error(operand.span, "cannot increment or decrement `void*`");
+                        return None;
+                    }
+                }
+                if !place.ty.is_numeric() && !pointer {
                     self.error(
                         operand.span,
                         format!(
-                            "increment and decrement require a numeric type, found `{}`",
+                            "increment and decrement require a numeric or object-pointer type, found `{}`",
                             place.ty
                         ),
                     );
@@ -1506,6 +1536,27 @@ impl Analyzer {
                 return None;
             }
             B::Add if *left == Type::String && *right == Type::String => Type::String,
+            B::Subtract
+                if matches!((left, right), (Type::Pointer(left), Type::Pointer(right))
+                    if left == right && left.as_ref() != &Type::Void) =>
+            {
+                self.require_unsafe(span, "pointer subtraction");
+                Type::I64
+            }
+            B::Add | B::Subtract
+                if (matches!(left, Type::Pointer(inner) if inner.as_ref() != &Type::Void)
+                    && right.is_integer())
+                    || (operator == B::Add
+                        && matches!(right, Type::Pointer(inner) if inner.as_ref() != &Type::Void)
+                        && left.is_integer()) =>
+            {
+                self.require_unsafe(span, "pointer arithmetic");
+                if matches!(left, Type::Pointer(_)) {
+                    left.clone()
+                } else {
+                    right.clone()
+                }
+            }
             B::Add | B::Subtract | B::Multiply | B::Divide => {
                 match self.common_numeric(left, right) {
                     Some(ty) => ty,
@@ -1539,6 +1590,15 @@ impl Analyzer {
                     && self.common_numeric(left, right).is_some()
                 {
                     Type::Bool
+                } else if (*left == Type::Null && matches!(right, Type::Pointer(_)))
+                    || (*right == Type::Null && matches!(left, Type::Pointer(_)))
+                    || (*left == Type::Null && *right == Type::Null)
+                    || (matches!(left, Type::Pointer(_))
+                        && matches!(right, Type::Pointer(_))
+                        && (left.conversion_cost_to(right).is_some()
+                            || right.conversion_cost_to(left).is_some()))
+                {
+                    Type::Bool
                 } else if left == right
                     && matches!(
                         left,
@@ -1555,7 +1615,13 @@ impl Analyzer {
                 }
             }
             B::Less | B::LessEqual | B::Greater | B::GreaterEqual => {
-                if !left.is_numeric()
+                if matches!(left, Type::Pointer(_))
+                    && matches!(right, Type::Pointer(_))
+                    && (left.conversion_cost_to(right).is_some()
+                        || right.conversion_cost_to(left).is_some())
+                {
+                    self.require_unsafe(span, "relational pointer comparison");
+                } else if !left.is_numeric()
                     || !right.is_numeric()
                     || self.common_numeric(left, right).is_none()
                 {
@@ -1617,19 +1683,22 @@ impl Analyzer {
         let object_info = self.check_expression(object, false)?;
         let structure_name = match &object_info.ty {
             Type::Structure(name) => name.clone(),
-            Type::Pointer(inner) => match inner.as_ref() {
-                Type::Structure(name) => name.clone(),
-                _ => {
-                    self.error(
-                        object.span,
-                        format!(
-                            "member access requires a formation, found `{}`",
-                            object_info.ty
-                        ),
-                    );
-                    return None;
+            Type::Pointer(inner) => {
+                self.require_unsafe(span, "raw pointer member access");
+                match inner.as_ref() {
+                    Type::Structure(name) => name.clone(),
+                    _ => {
+                        self.error(
+                            object.span,
+                            format!(
+                                "member access requires a formation, found `{}`",
+                                object_info.ty
+                            ),
+                        );
+                        return None;
+                    }
                 }
-            },
+            }
             _ => {
                 self.error(
                     object.span,
@@ -1705,7 +1774,12 @@ impl Analyzer {
             );
             return None;
         }
-        let is_pointer = matches!(object_info.ty, Type::Pointer(_));
+        let is_raw_pointer = matches!(object_info.ty, Type::Pointer(_))
+            || matches!(object_info.ty, Type::Array(_, None));
+        if is_raw_pointer {
+            self.require_unsafe(span, "raw pointer indexing");
+            self.check_expression(object, false);
+        }
         let element = match &object_info.ty {
             Type::Array(element, size) => {
                 if let (Some(size), Some(index_value)) = (*size, integer_constant_signed(index)) {
@@ -1716,7 +1790,14 @@ impl Analyzer {
                 }
                 element.as_ref().clone()
             }
-            Type::Pointer(element) => element.as_ref().clone(),
+            Type::Pointer(element) if **element != Type::Void => element.as_ref().clone(),
+            Type::Pointer(_) => {
+                self.error(
+                    span,
+                    "cannot index `void*`; convert it to an object pointer first",
+                );
+                return None;
+            }
             other => {
                 self.error(span, format!("cannot index value of type `{other}`"));
                 return None;
@@ -1725,7 +1806,7 @@ impl Analyzer {
         Some(ExprInfo {
             ty: element,
             lvalue: true,
-            mutable: object_info.mutable || is_pointer,
+            mutable: object_info.mutable || is_raw_pointer,
         })
     }
 
@@ -1736,6 +1817,67 @@ impl Analyzer {
         span: Span,
     ) -> Option<ExprInfo> {
         if let ExpressionKind::Identifier(name) = &callee.kind {
+            if name == "claim" {
+                if self.lookup_variable(name).is_some() {
+                    self.error(callee.span, "variable `claim` is not callable");
+                    return None;
+                }
+                if arguments.len() != 1 {
+                    self.error(
+                        span,
+                        format!(
+                            "`claim` expects one size argument, found {}",
+                            arguments.len()
+                        ),
+                    );
+                    return None;
+                }
+                let size = self.check_expression(&arguments[0], false)?;
+                if !size.ty.is_integer() {
+                    self.error(
+                        arguments[0].span,
+                        format!("`claim` size must be an integer, found `{}`", size.ty),
+                    );
+                    return None;
+                }
+                return Some(ExprInfo {
+                    ty: Type::Pointer(Box::new(Type::Void)),
+                    lvalue: false,
+                    mutable: false,
+                });
+            }
+            if name == "release" {
+                if self.lookup_variable(name).is_some() {
+                    self.error(callee.span, "variable `release` is not callable");
+                    return None;
+                }
+                if arguments.len() != 1 {
+                    self.error(
+                        span,
+                        format!(
+                            "`release` expects one pointer argument, found {}",
+                            arguments.len()
+                        ),
+                    );
+                    return None;
+                }
+                let pointer = self.check_expression(&arguments[0], false)?;
+                if !matches!(&pointer.ty, Type::Pointer(_) | Type::Null) {
+                    self.error(
+                        arguments[0].span,
+                        format!(
+                            "`release` requires a pointer or `nullptr`, found `{}`",
+                            pointer.ty
+                        ),
+                    );
+                    return None;
+                }
+                return Some(ExprInfo {
+                    ty: Type::Void,
+                    lvalue: false,
+                    mutable: false,
+                });
+            }
             let console_imported = self
                 .symbols
                 .imported_modules
@@ -1748,7 +1890,10 @@ impl Analyzer {
                 if arguments.len() != 1 {
                     self.error(
                         span,
-                        format!("`receive` expects one mutable argument, found {}", arguments.len()),
+                        format!(
+                            "`receive` expects one mutable argument, found {}",
+                            arguments.len()
+                        ),
                     );
                     return None;
                 }

@@ -88,6 +88,26 @@ fn parses_nested_control_flow_and_scope_statements() {
 }
 
 #[test]
+fn parses_unsafe_blocks_and_null_pointer_literals() {
+    let program = parse(
+        "int main() { int* pointer = nullptr; unsafe { *pointer = 4; } return pointer == nullptr ? 0 : 1; }",
+    )
+    .expect("unsafe blocks and nullptr parse");
+    let Declaration::Function(main) = &program.declarations[0] else {
+        panic!()
+    };
+    let statements = &main.body.as_ref().unwrap().statements;
+    assert!(matches!(&statements[1].kind, StatementKind::Unsafe(_)));
+    let StatementKind::Variable(pointer) = &statements[0].kind else {
+        panic!()
+    };
+    assert!(matches!(
+        pointer.initializer.as_ref().map(|value| &value.kind),
+        Some(ExpressionKind::Literal(Literal::NullPointer))
+    ));
+}
+
+#[test]
 fn pratt_parser_obeys_arithmetic_boolean_and_assignment_precedence() {
     let program = parse("int f(bool a, bool b, bool c) { int x = 1 + 2 * 3 - 4; x = x = 5; front (a || b && c) return x; return 0; }")
         .expect("expressions parse");
