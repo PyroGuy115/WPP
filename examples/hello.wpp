@@ -1,0 +1,6 @@
+muster <wagner/io>;
+
+command int main() {
+    signal << "Hello, Wagner++!" << '\n';
+    withdraw 0;
+}

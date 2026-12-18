@@ -1,0 +1,14 @@
+[package]
+name = "wpp"
+version = "0.1.0"
+edition = "2021"
+description = "The Wagner++ compiler"
+license = "MIT"
+
+[lib]
+name = "wpp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wpp"
+path = "src/main.rs"
